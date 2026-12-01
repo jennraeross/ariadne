@@ -25660,6 +25660,9 @@ impl WritingApp {
 
     /// Elapsed presentation time as `mm:ss` (or `h:mm:ss` past an hour).
     fn present_elapsed(&self, now: f64) -> String {
+        if screenshot_deterministic() {
+            return "00:00".to_string();
+        }
         let secs = match self.present_started_at {
             Some(t) => (now - t).max(0.0) as u64,
             None => 0,
