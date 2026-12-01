@@ -15517,7 +15517,7 @@ blockquote {
     fn editor_font(&self, ctx: &egui::Context, size: f32) -> FontId {
         let custom = egui::FontFamily::Name(Self::EDITOR_FONT_FAMILY.into());
         let bound = self.loaded_editor_font.is_some()
-            && ctx.fonts(|f| f.lock().fonts.definitions().families.contains_key(&custom));
+            && ctx.fonts(|f| f.definitions().families.contains_key(&custom));
         if bound {
             FontId::new(size, custom)
         } else {
@@ -15642,7 +15642,7 @@ blockquote {
     /// both apply at the start of the next pass, so fresh inserts are
     /// unbound for the rest of the current one).
     fn preview_family_bound(ctx: &egui::Context, named: &egui::FontFamily) -> bool {
-        ctx.fonts(|f| f.lock().fonts.definitions().families.contains_key(named))
+        ctx.fonts(|f| f.definitions().families.contains_key(named))
     }
     /// egui family for one rendered-preview run: the CSS family once its
     /// system font is bound, else the built-in proportional font. Never
@@ -15675,7 +15675,7 @@ blockquote {
     fn merge_font_into_egui(ctx: &egui::Context, slot: &str, bytes: Vec<u8>, index: u32) {
         let mut data = egui::FontData::from_owned(bytes);
         data.index = index;
-        let mut defs = ctx.fonts(|f| f.lock().fonts.definitions().clone());
+        let mut defs = ctx.fonts(|f| f.definitions().clone());
         defs.font_data
             .insert(slot.to_string(), std::sync::Arc::new(data));
         defs.families.insert(
@@ -30326,6 +30326,8 @@ impl eframe::App for WritingApp {
                     unit,
                     mut delta,
                     modifiers,
+                    phase,
+                    source,
                 } => {
                     // Ctrl/Cmd+wheel is egui's zoom gesture, not scrolling:
                     // its speed is unrelated to this setting.
@@ -30334,6 +30336,8 @@ impl eframe::App for WritingApp {
                             unit,
                             delta,
                             modifiers,
+                            phase,
+                            source,
                         });
                         continue;
                     }
@@ -30359,6 +30363,8 @@ impl eframe::App for WritingApp {
                             unit,
                             delta,
                             modifiers,
+                            phase,
+                            source,
                         });
                     }
                 }
@@ -30371,7 +30377,9 @@ impl eframe::App for WritingApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
-        if self.screenshot_path.is_some() {
+        if self.screenshot_path.is_some()
+            && std::env::var_os("ARIADNE_SCREENSHOT_IDLE").is_none()
+        {
             ctx.request_repaint();
         }
         // New frame: track presenter shell age and warm system fonts
