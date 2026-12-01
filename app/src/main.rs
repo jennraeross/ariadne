@@ -4125,8 +4125,12 @@ impl WritingApp {
         let mut fonts = egui::FontDefinitions::default();
         icons::add_to_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
+        // A missing glyph must draw tofu, never take the app down.
+        cc.egui_ctx
+            .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
         if screenshot_deterministic() {
-            cc.egui_ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            cc.egui_ctx
+                .all_styles_mut(|style| style.animation_time = 0.0);
         }
         // Staggered sample dates so Last 7 Days filters meaningfully.
         let now = SystemTime::now();
@@ -4588,13 +4592,20 @@ impl WritingApp {
                     .iter()
                     .enumerate()
                     .find(|(index, sheet)| {
-                        *index != primary && !sheet.trashed && group.is_some() && sheet.group == group
+                        *index != primary
+                            && !sheet.trashed
+                            && group.is_some()
+                            && sheet.group == group
                     })
                     .map(|(index, _)| index)
                     .or_else(|| {
-                        app.sheets.iter().enumerate().find(|(index, sheet)| {
-                            *index != primary && !sheet.trashed && sheet.section == section
-                        }).map(|(index, _)| index)
+                        app.sheets
+                            .iter()
+                            .enumerate()
+                            .find(|(index, sheet)| {
+                                *index != primary && !sheet.trashed && sheet.section == section
+                            })
+                            .map(|(index, _)| index)
                     })
                     .or_else(|| {
                         app.sheets
@@ -11326,8 +11337,8 @@ blockquote {
                     // so the body starts at x = 0, exactly where wrapped
                     // continuation rows start. Clipped there, so the overlay
                     // redraws it (see `edit_sheet_body`).
-                    let mw: f32 =
-                        ui.fonts_mut(|f| "> ".chars().map(|c| f.glyph_width(&base.font_id, c)).sum());
+                    let mw: f32 = ui
+                        .fonts_mut(|f| "> ".chars().map(|c| f.glyph_width(&base.font_id, c)).sum());
                     job.append("> ", -mw, quote_marker_fmt);
                 }
                 let mut qfmt = base.clone();
@@ -12112,7 +12123,10 @@ blockquote {
                             let row_nr = galley.layout_from_cursor(cursor_range.primary).row;
                             // The row already knows its height, including the
                             // section fonts that make heading rows taller.
-                            let h = galley.rows.get(row_nr).map_or(base_size, |row| row.height());
+                            let h = galley
+                                .rows
+                                .get(row_nr)
+                                .map_or(base_size, |row| row.height());
                             let center = screen_rect.center();
                             let now: f64 = ui.ctx().input(|i| i.time);
                             let key = (sheet.content.len(), cursor_range.primary.index.0);
@@ -14323,7 +14337,7 @@ blockquote {
             // On the web a dropped file is read asynchronously (bytes_async), and
             // this handler is synchronous: skip there rather than block the frame.
             #[cfg(target_arch = "wasm32")]
-            let (name, bytes) = {
+            let (name, bytes): (String, Vec<u8>) = {
                 skipped += 1;
                 continue;
             };
@@ -23857,6 +23871,7 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut scale, 0.75..=2.0)
+                            .text("Interface scale")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -23921,6 +23936,7 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut speed, 0.25..=4.0)
+                            .text("Scroll speed")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -23968,6 +23984,7 @@ blockquote {
                     ui.label("Size");
                     let resp = ui.add(
                         egui::Slider::new(&mut self.editor_font_size, 8.0..=32.0)
+                            .text("Editor font size")
                             .suffix(" pt"),
                     );
                     if resp.changed() {
@@ -26896,7 +26913,9 @@ impl WritingApp {
                     .show(root, |ui| {
                         ui.set_min_size(ui.available_size());
                         // Audience viewport input: arrows/space advance, Esc ends.
-                        if vctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                        if vctx
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                        {
                             self.close_present();
                             return;
                         }
@@ -30368,9 +30387,7 @@ impl eframe::App for WritingApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
-        if self.screenshot_path.is_some()
-            && std::env::var_os("ARIADNE_SCREENSHOT_IDLE").is_none()
-        {
+        if self.screenshot_path.is_some() && std::env::var_os("ARIADNE_SCREENSHOT_IDLE").is_none() {
             ctx.request_repaint();
         }
         // New frame: track presenter shell age and warm system fonts
@@ -33647,7 +33664,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         let now = SystemTime::now();
@@ -33898,7 +33918,10 @@ mod tests {
             ui_scale: 1.25,
             scroll_speed: 1.75,
         });
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
         // A restart adopts the saved scale and applies it to the context.
@@ -33932,7 +33955,10 @@ mod tests {
             ui_scale: 1.0,
             scroll_speed: 1.75,
         });
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.state_mut().settings_open = true;
         harness.state_mut().settings_tab = SettingsTab::Appearance;
@@ -36856,11 +36882,14 @@ mod tests {
             0.2126 * lin(c.r() as f32) + 0.7152 * lin(c.g() as f32) + 0.0722 * lin(c.b() as f32)
         }
         fn blended(bg: egui::Color32, fg: egui::Color32) -> egui::Color32 {
-            let a = fg.a() as f32 / 255.0;
+            // Composite with alpha applied exactly once: Color32 is premultiplied,
+            // so read the straight components before blending.
+            let [r, g, b, a] = fg.to_srgba_unmultiplied();
+            let a = a as f32 / 255.0;
             egui::Color32::from_rgb(
-                (fg.r() as f32 * a + bg.r() as f32 * (1.0 - a)).round() as u8,
-                (fg.g() as f32 * a + bg.g() as f32 * (1.0 - a)).round() as u8,
-                (fg.b() as f32 * a + bg.b() as f32 * (1.0 - a)).round() as u8,
+                (r as f32 * a + bg.r() as f32 * (1.0 - a)).round() as u8,
+                (g as f32 * a + bg.g() as f32 * (1.0 - a)).round() as u8,
+                (b as f32 * a + bg.b() as f32 * (1.0 - a)).round() as u8,
             )
         }
         let _storage = isolate_storage();
@@ -37327,7 +37356,7 @@ mod tests {
             // means the first frame is a placeholder by design.
             let mut rects = Vec::new();
             for _ in 0..200 {
-                let output = ctx.run_ui(raw.clone(), |ui| {
+                let mut output = ctx.run_ui(raw.clone(), |ui| {
                     let frame_ctx = ui.ctx().clone();
                     egui::CentralPanel::default()
                         .frame(
@@ -37349,6 +37378,7 @@ mod tests {
                         }
                     }
                 }
+                output.textures_delta.clear();
                 // Break only once the upload has painted: the poll above
                 // lands after this frame's shapes were produced, so a
                 // just-drained queue still needs one more run to show.
@@ -37571,26 +37601,29 @@ mod tests {
             app: WritingApp,
             view: u8,
         }
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut PresentState| {
-                let ctx = ui.ctx().clone();
-                if state.view == 0 {
-                    state.app.render_audience_viewport(&ctx, ui);
-                } else if state.view == 1 {
-                    state.app.show_presenter_console(&ctx, ui);
-                } else {
-                    let slides = state.app.present_slides();
-                    let layouts = WritingApp::slide_layouts(&slides);
-                    state
-                        .app
-                        .presenter_filmstrip(&ctx, ui, &slides, &layouts, state.view == 2);
-                }
-                // Upload any finished background decodes so image pop-in
-                // does not leave a perpetual repaint request behind.
-                state.app.poll_present_images(&ctx);
-            },
-            PresentState { app, view: 0 },
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut PresentState| {
+                    let ctx = ui.ctx().clone();
+                    if state.view == 0 {
+                        state.app.render_audience_viewport(&ctx, ui);
+                    } else if state.view == 1 {
+                        state.app.show_presenter_console(&ctx, ui);
+                    } else {
+                        let slides = state.app.present_slides();
+                        let layouts = WritingApp::slide_layouts(&slides);
+                        state
+                            .app
+                            .presenter_filmstrip(&ctx, ui, &slides, &layouts, state.view == 2);
+                    }
+                    // Upload any finished background decodes so image pop-in
+                    // does not leave a perpetual repaint request behind.
+                    state.app.poll_present_images(&ctx);
+                },
+                PresentState { app, view: 0 },
+            );
         // Shell-first image loading repaints until background decodes land,
         // so step a fixed number of frames instead of waiting for settle.
         harness.run_steps(10);
@@ -37826,18 +37859,22 @@ mod tests {
         assert_eq!(job.wrap.max_width, 200.0);
         assert_eq!(job.halign, egui::Align::Center);
         assert!(!job.justify);
-        assert_eq!(job.sections.len(), 7);
-        // The first section carries the CSS first-line indent.
+        // 0.37 merges adjacent runs with the same format, so the count is not
+        // the contract; the spans are. Check the styles by what they are.
+        assert!(!job.sections.is_empty());
         assert_eq!(job.sections[0].leading_space, 12.0);
         assert!(job.sections[1..].iter().all(|s| s.leading_space == 0.0));
-        assert_ne!(
-            job.sections[3].format.underline,
-            egui::Stroke::NONE,
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.underline != egui::Stroke::NONE),
             "html link section underlines"
         );
-        assert_eq!(
-            job.sections[5].format.font_id.family,
-            egui::FontFamily::Monospace,
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.font_id.family == egui::FontFamily::Monospace),
+            "code section is monospace"
         );
         assert_eq!(
             job.text, "Hello bold and link plus code.",
@@ -37854,14 +37891,16 @@ mod tests {
             ExportFormat::Pdf,
             &egui::FontFamily::Proportional,
         );
-        assert_eq!(job.sections[3].format.underline, egui::Stroke::NONE);
-        assert_eq!(
-            job.sections[3].format.font_id.family,
-            egui::FontFamily::Proportional,
-        );
-        assert_eq!(
-            job.sections[5].format.font_id.family,
-            egui::FontFamily::Proportional,
+        // Pdf flattens every run to one format, so 0.37 merges them into a
+        // single section (0.31 kept them apart).
+        assert!(job
+            .sections
+            .iter()
+            .all(|s| s.format.underline == egui::Stroke::NONE));
+        assert!(
+            job.sections
+                .iter()
+                .all(|s| s.format.font_id.family == egui::FontFamily::Proportional),
             "pdf inline code is not distinguished"
         );
         // Docx colors links without underlining and appends the URL, as the
@@ -37876,15 +37915,22 @@ mod tests {
             ExportFormat::Docx,
             &egui::FontFamily::Proportional,
         );
-        assert_eq!(job.sections[3].format.underline, egui::Stroke::NONE);
+        assert!(
+            job.sections
+                .iter()
+                .all(|s| s.format.underline == egui::Stroke::NONE),
+            "docx colours links instead of underlining them"
+        );
         assert!(
             job.text.contains("link (https://example.com)"),
             "docx appends the link target, got: {}",
             job.text
         );
-        assert_eq!(
-            job.sections[5].format.font_id.family,
-            egui::FontFamily::Monospace,
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.font_id.family == egui::FontFamily::Monospace),
+            "docx keeps code monospace"
         );
         // A blank block still occupies one row (sheet separators in Pdf).
         let job = WritingApp::preview_text_job(
@@ -37998,8 +38044,9 @@ mod tests {
             let (bytes, index) =
                 WritingApp::query_regular_face(&db, &family).expect("installed family resolves");
             WritingApp::merge_font_into_egui(ctx, &slot, bytes, index);
-            // Same pass as the insert: still unbound by design.
-            assert!(!WritingApp::preview_family_bound(ctx, &named));
+            // 0.37 applies a font insert within the pass, unlike 0.31 where it
+            // landed on the next one.
+            assert!(WritingApp::preview_family_bound(ctx, &named));
         });
         run_frame(&ctx, Default::default(), |ui| {
             let ctx = ui.ctx();
@@ -38426,23 +38473,28 @@ mod tests {
             row_clicked: bool,
         }
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut State| {
-                let resp = super::full_width_row(
-                    ui,
-                    egui::Id::new("test-row"),
-                    egui::Sense::click_and_drag(),
-                    24.0,
-                    false,
-                    None,
-                    |child| super::full_width_row_label(child, egui::RichText::new("Test Group")),
-                );
-                if resp.clicked() {
-                    state.row_clicked = true;
-                }
-            },
-            State::default(),
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let resp = super::full_width_row(
+                        ui,
+                        egui::Id::new("test-row"),
+                        egui::Sense::click_and_drag(),
+                        24.0,
+                        false,
+                        None,
+                        |child| {
+                            super::full_width_row_label(child, egui::RichText::new("Test Group"))
+                        },
+                    );
+                    if resp.clicked() {
+                        state.row_clicked = true;
+                    }
+                },
+                State::default(),
+            );
         harness.run();
         // NB: `click()` sends an accesskit action, which only real widgets
         // handle. `simulate_click()` synthesizes a genuine pointer
@@ -38473,35 +38525,38 @@ mod tests {
             frame: usize,
         }
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut State| {
-                if state.text.is_empty() {
-                    state.text = "Hello world, drag across me please".to_string();
-                }
-                let resp = ui.add(
-                    egui::TextEdit::multiline(&mut state.text)
-                        .desired_width(f32::INFINITY)
-                        .frame(egui::Frame::NONE)
-                        .clip_text(false),
-                );
-                state.edit_rect = Some(resp.rect);
-                let focused = ui.ctx().memory(|m| m.has_focus(resp.id));
-                let mut cur = None;
-                if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
-                    if let Some(r) = st.cursor.char_range() {
-                        cur = Some(r.primary.index.0);
-                        state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    if state.text.is_empty() {
+                        state.text = "Hello world, drag across me please".to_string();
                     }
-                }
-                state.frame += 1;
-                if state.trace.len() < 40 {
-                    state
-                        .trace
-                        .push((state.frame, focused, cur, state.selected_len));
-                }
-            },
-            State::default(),
-        );
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(&mut state.text)
+                            .desired_width(f32::INFINITY)
+                            .frame(egui::Frame::NONE)
+                            .clip_text(false),
+                    );
+                    state.edit_rect = Some(resp.rect);
+                    let focused = ui.ctx().memory(|m| m.has_focus(resp.id));
+                    let mut cur = None;
+                    if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                        if let Some(r) = st.cursor.char_range() {
+                            cur = Some(r.primary.index.0);
+                            state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
+                        }
+                    }
+                    state.frame += 1;
+                    if state.trace.len() < 40 {
+                        state
+                            .trace
+                            .push((state.frame, focused, cur, state.selected_len));
+                    }
+                },
+                State::default(),
+            );
         harness.set_size(egui::vec2(600.0, 200.0));
         harness.run();
         let rect = harness.state().edit_rect.expect("editor laid out");
@@ -38582,7 +38637,7 @@ mod tests {
             selected_len: usize,
         }
 
-        let mut harness = Harness::new_ui_state(
+        let mut harness = Harness::builder().with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
             |ui, state: &mut State| {
                 if state.text.is_empty() {
                     state.text = "# Welcome\n\nThis is a pure Rust workspace for writing.\n\n## What you can do\n\n- Browse groups and sheets\n".to_string();
@@ -38672,7 +38727,7 @@ mod tests {
             selected_len: usize,
         }
 
-        let mut harness = Harness::new_ui_state(
+        let mut harness = Harness::builder().with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
             |ui, state: &mut State| {
                 if state.text.is_empty() {
                     state.text = "# Welcome\n\nThis is a pure Rust workspace.\n\n## What you can do\n\n- Browse groups\n".to_string();
@@ -38792,35 +38847,38 @@ mod tests {
             was_dragged: bool,
         }
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut State| {
-                let resp = super::full_width_row(
-                    ui,
-                    egui::Id::new("drag-row"),
-                    egui::Sense::click_and_drag(),
-                    24.0,
-                    false,
-                    None,
-                    |child| {
-                        super::full_width_row_label(child, egui::RichText::new("Drag me"));
-                    },
-                );
-                state.row_rect = Some(resp.rect);
-                let drag_id = egui::Id::new("drag-row");
-                if ui.ctx().is_being_dragged(drag_id) {
-                    state.was_dragged = true;
-                    egui::DragAndDrop::set_payload(ui.ctx(), 7usize);
-                    WritingApp::drag_ghost(ui, drag_id, |ui| {
-                        ui.label("ghost");
-                    });
-                }
-                if resp.dnd_release_payload::<usize>().is_some() {
-                    // Drop landed: exercised for panics, nothing to assert.
-                }
-                let _ = resp.dnd_hover_payload::<usize>();
-            },
-            State::default(),
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let resp = super::full_width_row(
+                        ui,
+                        egui::Id::new("drag-row"),
+                        egui::Sense::click_and_drag(),
+                        24.0,
+                        false,
+                        None,
+                        |child| {
+                            super::full_width_row_label(child, egui::RichText::new("Drag me"));
+                        },
+                    );
+                    state.row_rect = Some(resp.rect);
+                    let drag_id = egui::Id::new("drag-row");
+                    if ui.ctx().is_being_dragged(drag_id) {
+                        state.was_dragged = true;
+                        egui::DragAndDrop::set_payload(ui.ctx(), 7usize);
+                        WritingApp::drag_ghost(ui, drag_id, |ui| {
+                            ui.label("ghost");
+                        });
+                    }
+                    if resp.dnd_release_payload::<usize>().is_some() {
+                        // Drop landed: exercised for panics, nothing to assert.
+                    }
+                    let _ = resp.dnd_hover_payload::<usize>();
+                },
+                State::default(),
+            );
         harness.set_size(egui::vec2(600.0, 200.0));
         harness.run();
         let rect = harness.state().row_rect.expect("row laid out");
@@ -39073,7 +39131,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
         harness.state_mut().open_theme_editor(None);
@@ -39092,7 +39153,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         // Appearance is the default settings tab: the theme grid renders
         // on open.
@@ -39152,7 +39216,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         // First sheet card title in the default library.
@@ -39240,7 +39307,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         // Drag "Notes" onto the bottom half of "Drafts" (after it).
         // Row labels are "<folder-icon>  <name>"; the exact string is
@@ -39921,7 +39991,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
 
@@ -40046,7 +40119,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
 
@@ -40175,7 +40251,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         // Group row label carries the folder icon prefix.
@@ -40234,7 +40313,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
 
@@ -40922,7 +41004,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         wait_for_label(&mut harness, "Welcome");
         harness.state_mut().history_open = true;
@@ -41290,7 +41375,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
         let (id, title) = {
