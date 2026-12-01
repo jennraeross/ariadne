@@ -11449,8 +11449,8 @@ blockquote {
             };
             for section in &mut job.sections {
                 let (s, e) = (
-                    to_char(section.byte_range.start),
-                    to_char(section.byte_range.end),
+                    to_char(section.byte_range.start.0),
+                    to_char(section.byte_range.end.0),
                 );
                 if s < keep_e && keep_s < e {
                     continue;
@@ -14337,29 +14337,28 @@ blockquote {
         let mut last_archive_status: Option<String> = None;
         let mut last_import_status: Option<String> = None;
         for file in &dropped {
-            let (name, bytes) = if let Some(bytes) = file.bytes() {
-                let name = if file.name().is_empty() {
-                    "image".to_string()
-                } else {
-                    file.name().to_string()
-                };
-                (name, bytes.to_vec())
-            } else if let Some(path) = file.path() {
-                match std::fs::read(path) {
-                    Ok(bytes) => (
-                        path.file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "image".to_string()),
-                        bytes,
-                    ),
+            // On the web a dropped file is read asynchronously (bytes_async), and
+            // this handler is synchronous: skip there rather than block the frame.
+            #[cfg(target_arch = "wasm32")]
+            let (name, bytes) = {
+                skipped += 1;
+                continue;
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let (name, bytes) = {
+                let name = file
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "image".to_string());
+                match file.bytes() {
+                    Ok(bytes) => (name, bytes),
                     Err(_) => {
                         skipped += 1;
                         continue;
                     }
                 }
-            } else {
-                skipped += 1;
-                continue;
             };
             let ext = std::path::Path::new(&name)
                 .extension()
@@ -20744,7 +20743,7 @@ blockquote {
                     code_pad,
                     ..
                 } => {
-                    let g = ctx.fonts(|f| f.layout_job(job.clone()));
+                    let g = ctx.fonts_mut(|f| f.layout_job(job.clone()));
                     cache.heights.push(g.size().y + 2.0 * code_pad);
                     cache.gaps.push(*gap_after);
                     cache.forced.push(*break_before);
@@ -21551,7 +21550,7 @@ blockquote {
             self.swipe_accum_y = 0.0;
             return;
         }
-        let (dx, dy) = ctx.input(|i| (i.raw_scroll_delta.x, i.raw_scroll_delta.y));
+        let (dx, dy) = ctx.input(|i| (i.smooth_scroll_delta.x, i.smooth_scroll_delta.y));
         let now = ctx.input(|i| i.time);
         match self.swipe_step(dx, dy, now) {
             d if d > 0 => {
@@ -28253,7 +28252,6 @@ impl WritingApp {
                     .min_scrolled_height(card_h)
                     .max_height(card_h)
                     .auto_shrink([false, false])
-                    .enable_scrolling(false)
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(width);
@@ -30318,7 +30316,7 @@ impl eframe::App for WritingApp {
     /// a few of those at the scaled total.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let factor = self.scroll_speed;
-        let line_speed = ctx.options(|o| o.line_scroll_speed);
+        let line_speed = ctx.input(|i| i.options.line_scroll_speed);
         let mut events = Vec::with_capacity(raw.events.len());
         for event in raw.events.drain(..) {
             match event {
