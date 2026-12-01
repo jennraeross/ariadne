@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "scenes": {
+    "library": {
+      "width": 1886,
+      "height": 1021
+    },
+    "sheets": {
+      "width": 1886,
+      "height": 1021
+    },
+    "editor": {
+      "width": 1886,
+      "height": 1021
+    },
+    "split-side": {
+      "width": 1886,
+      "height": 1021
+    },
+    "split-stack": {
+      "width": 1886,
+      "height": 1021
+    },
+    "present-console": {
+      "width": 917,
+      "height": 1021
+    },
+    "settings-appearance": {
+      "width": 1886,
+      "height": 1021
+    }
+  }
+}
