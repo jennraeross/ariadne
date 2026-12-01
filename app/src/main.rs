@@ -3,9 +3,11 @@
 // builds keep the console so `cargo run` and test output stay visible.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod icons;
+
 use eframe::egui;
 use egui::{Color32, FontId, RichText, ScrollArea, Vec2};
-use egui_phosphor::regular as icon;
+use icons as icon;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use std::env;
@@ -3991,10 +3993,7 @@ impl MergeReport {
 impl WritingApp {
     fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
         let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-            family.insert(1, "phosphor".into());
-        }
+        icons::add_to_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
         // Staggered sample dates so Last 7 Days filters meaningfully.
         let now = SystemTime::now();
@@ -32487,6 +32486,7 @@ mod tests {
         Sheet, SidebarSelection, SlideLayout, SmartFilter, Snapshot, StyleEditState, Tombstone,
         UpdateState, UpdateStatus, WindowState, WritingApp, PROFESSIONAL_STYLE,
     };
+    use crate::icons as icon;
     use std::time::{Duration, SystemTime};
 
     /// Keep unit tests away from the real on-disk library. Returns a guard
@@ -38977,7 +38977,7 @@ mod tests {
         // Drag "Notes" onto the bottom half of "Drafts" (after it).
         // Row labels are "<folder-icon>  <name>"; the exact string is
         // unique (sheet previews never carry the icon).
-        let notes_label = format!("{}  {}", egui_phosphor::regular::FOLDER, "Notes");
+        let notes_label = format!("{}  {}", icon::FOLDER, "Notes");
         wait_for_label(&mut harness, &notes_label);
         let node = harness.get_by_label(&notes_label);
         let bounds = node.raw_bounds().expect("group label has bounds");
@@ -38985,7 +38985,7 @@ mod tests {
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
         );
-        let drafts_label = format!("{}  {}", egui_phosphor::regular::FOLDER, "Drafts");
+        let drafts_label = format!("{}  {}", icon::FOLDER, "Drafts");
         wait_for_label(&mut harness, &drafts_label);
         let target = harness.get_by_label(&drafts_label);
         let tb = target.raw_bounds().expect("target label has bounds");
@@ -39911,7 +39911,7 @@ mod tests {
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         // Group row label carries the folder icon prefix.
-        let label = format!("{}  {}", egui_phosphor::regular::FOLDER, "Notes");
+        let label = format!("{}  {}", icon::FOLDER, "Notes");
         wait_for_label(&mut harness, &label);
         let node = harness.get_by_label(&label);
         let bounds = node.raw_bounds().expect("group row has bounds");
@@ -40710,7 +40710,7 @@ mod tests {
             .at = 1;
         harness.step();
         // The button shows its confirmation, so click it by that label.
-        let saved = format!("{}  Saved", egui_phosphor::regular::CHECK);
+        let saved = format!("{}  Saved", icon::CHECK);
         harness.get_by_label(&saved).click();
         harness.step();
         let list = harness.state().history.get(&0).unwrap();
