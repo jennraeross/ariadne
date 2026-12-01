@@ -30312,7 +30312,8 @@ impl eframe::App for WritingApp {
         raw.events = events;
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         if self.screenshot_path.is_some() {
             ctx.request_repaint();
         }
@@ -30553,7 +30554,7 @@ impl eframe::App for WritingApp {
 
         // Zen mode hides every chrome panel, leaving only the editor.
         // Popups (search, settings, export) still open via shortcuts.
-        egui::TopBottomPanel::top("top")
+        egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_panel())
@@ -30564,7 +30565,7 @@ impl eframe::App for WritingApp {
                         bottom: 6,
                     }),
             )
-            .show_animated(ctx, !self.zen_mode && !self.present_window_open, |ui| {
+            .show_animated_inside(ui, !self.zen_mode && !self.present_window_open, |ui| {
                 let header_rect = ui.available_rect_before_wrap();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -30871,7 +30872,7 @@ impl eframe::App for WritingApp {
         // to the dashboard. Treat the dashboard as the sheet-navigation
         // surface for that width; closing it brings the list back.
         let very_narrow_dashboard = dashboard_open && screen_width < 980.0;
-        let _ = egui::SidePanel::left("groups")
+        let _ = egui::Panel::left("groups")
             .resizable(true)
             .default_width(200.0)
             .max_width(240.0)
@@ -31677,7 +31678,7 @@ impl eframe::App for WritingApp {
                 },
             );
 
-        let _ = egui::SidePanel::left("sheets")
+        let _ = egui::Panel::left("sheets")
             .resizable(true)
             .default_width(290.0)
             .min_width(230.0)
@@ -32354,7 +32355,7 @@ impl eframe::App for WritingApp {
                 },
             );
 
-        let _ = egui::SidePanel::right("dashboard")
+        let _ = egui::Panel::right("dashboard")
             .resizable(true)
             .default_width(300.0)
             .min_width(260.0)
@@ -32369,11 +32370,11 @@ impl eframe::App for WritingApp {
                         bottom: 8,
                     }),
             )
-            .show_animated(ctx, dashboard_open && !self.zen_mode, |ui| {
+            .show_animated_inside(ui, dashboard_open && !self.zen_mode, |ui| {
                 self.show_dashboard_sidebar(ui);
             });
 
-        egui::TopBottomPanel::bottom("status")
+        egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_panel())
@@ -32445,7 +32446,7 @@ impl eframe::App for WritingApp {
                     .fill(self.theme.bg_app())
                     .inner_margin(0.0),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let frame = egui::Frame::new().fill(self.theme.bg_app()).inner_margin(
                     if self.present_window_open {
                         egui::Margin {
