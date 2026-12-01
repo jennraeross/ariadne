@@ -399,6 +399,13 @@ enum SidebarSelection {
     Sheet(usize),
 }
 
+/// Screenshot runs need identical pixels: animations settle instantly and the
+/// caret holds still. Read once; the harness is the only thing that sets it.
+fn screenshot_deterministic() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ARIADNE_SCREENSHOT_DETERMINISTIC").is_some())
+}
+
 /// The desktop palette, resolved once at startup. `None` when there is no
 /// Omarchy theme (or on wasm), in which case "Follow desktop" shows the dark one.
 static DESKTOP_THEME: std::sync::OnceLock<Option<(ThemePalette, bool)>> =
@@ -4118,6 +4125,9 @@ impl WritingApp {
         let mut fonts = egui::FontDefinitions::default();
         icons::add_to_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
+        if screenshot_deterministic() {
+            cc.egui_ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        }
         // Staggered sample dates so Last 7 Days filters meaningfully.
         let now = SystemTime::now();
         let day = Duration::from_secs(24 * 60 * 60);
@@ -4560,6 +4570,45 @@ impl WritingApp {
                 "light" => AppTheme::Light,
                 _ => AppTheme::Dark,
             };
+        }
+        if let Ok(mode) = std::env::var("ARIADNE_SCREENSHOT_SPLIT") {
+            let alive = |i: usize| app.sheets.get(i).is_some_and(|sheet| !sheet.trashed);
+            let primary = if alive(app.selected_sheet) {
+                Some(app.selected_sheet)
+            } else {
+                app.sheets.iter().position(|sheet| !sheet.trashed)
+            };
+            if let Some(primary) = primary {
+                app.selected_sheet = primary;
+                app.selected_sheets = vec![primary];
+                let group = app.sheets[primary].group;
+                let section = app.sheets[primary].section;
+                let second = app
+                    .sheets
+                    .iter()
+                    .enumerate()
+                    .find(|(index, sheet)| {
+                        *index != primary && !sheet.trashed && group.is_some() && sheet.group == group
+                    })
+                    .map(|(index, _)| index)
+                    .or_else(|| {
+                        app.sheets.iter().enumerate().find(|(index, sheet)| {
+                            *index != primary && !sheet.trashed && sheet.section == section
+                        }).map(|(index, _)| index)
+                    })
+                    .or_else(|| {
+                        app.sheets
+                            .iter()
+                            .enumerate()
+                            .find(|(index, sheet)| *index != primary && !sheet.trashed)
+                            .map(|(index, _)| index)
+                    });
+                if let Some(second) = second {
+                    app.split_open = true;
+                    app.split_side_by_side = mode != "stack";
+                    app.split_sheet = Some(second);
+                }
+            }
         }
         app
     }
@@ -12088,7 +12137,11 @@ blockquote {
                                 self.caret_key = key;
                                 self.caret_blink_start = now;
                             }
-                            let phase = (now - self.caret_blink_start) % 1.0;
+                            let phase = if screenshot_deterministic() {
+                                0.0
+                            } else {
+                                (now - self.caret_blink_start) % 1.0
+                            };
                             let visible = phase < 0.55;
                             if visible {
                                 let rect = egui::Rect::from_center_size(center, Vec2::new(2.0, h));
