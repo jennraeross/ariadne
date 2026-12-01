@@ -46,6 +46,9 @@ web-time = { version = "1", features = ["serde"] }
 # loopback OAuth server, blocking HTTP). Gated in code with
 # `#[cfg(not(target_arch = "wasm32"))]`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The Omarchy theme reader is shared with clintegrator: no egui, so the app's
+# egui version does not matter. Pinned by rev like craft-libs.
+omarchy-theme = { git = "https://github.com/jennraeross/clintegrator", rev = "7de5862e61ac96d691c3902baa0a56cf632a4211", package = "omarchy-theme" }
 rfd = { version = "0.15", optional = true }
 arboard = "3"
 # Safe URL opening (ShellExecute/xdg-open/`open`), no shell on Windows.

@@ -318,6 +318,7 @@ dependencies = [
  "log",
  "md5 0.7.0",
  "oauth2",
+ "omarchy-theme",
  "reqwest",
  "rfd",
  "serde",
@@ -5274,6 +5275,11 @@ dependencies = [
  "objc2-core-location",
  "objc2-foundation 0.2.2",
 ]
+
+[[package]]
+name = "omarchy-theme"
+version = "0.1.0"
+source = "git+https://github.com/jennraeross/clintegrator?rev=7de5862e61ac96d691c3902baa0a56cf632a4211#7de5862e61ac96d691c3902baa0a56cf632a4211"
 
 [[package]]
 name = "once_cell"
