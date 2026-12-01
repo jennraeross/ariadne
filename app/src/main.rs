@@ -10958,7 +10958,7 @@ blockquote {
         // `#` markers live in the left margin (negative x offset, unclipped)
         // so header text starts at the same x as body text.
         let marker_font = FontId::monospace(14.0 * scale);
-        let (cw_hash, cw_space) = ui.fonts(|f| {
+        let (cw_hash, cw_space) = ui.fonts_mut(|f| {
             (
                 f.glyph_width(&marker_font, '#'),
                 f.glyph_width(&marker_font, ' '),
@@ -11327,7 +11327,7 @@ blockquote {
                     // continuation rows start. Clipped there, so the overlay
                     // redraws it (see `edit_sheet_body`).
                     let mw: f32 =
-                        ui.fonts(|f| "> ".chars().map(|c| f.glyph_width(&base.font_id, c)).sum());
+                        ui.fonts_mut(|f| "> ".chars().map(|c| f.glyph_width(&base.font_id, c)).sum());
                     job.append("> ", -mw, quote_marker_fmt);
                 }
                 let mut qfmt = base.clone();
@@ -11366,7 +11366,7 @@ blockquote {
                     // The margin is outside the text clip rect, so the
                     // layout marker itself is clipped away; the overlay in
                     // `edit_sheet_body` redraws it (like the `#` markers).
-                    let mw: f32 = ui.fonts(|f| {
+                    let mw: f32 = ui.fonts_mut(|f| {
                         marker
                             .chars()
                             .map(|c| f.glyph_width(&marker_fmt.font_id, c))
@@ -11398,7 +11398,7 @@ blockquote {
                     // so every item body — and every wrapped continuation
                     // row — starts at the same x = 0, whatever the number.
                     // Clipped there, so the overlay redraws it (see below).
-                    let mw: f32 = ui.fonts(|f| {
+                    let mw: f32 = ui.fonts_mut(|f| {
                         marker
                             .chars()
                             .map(|c| f.glyph_width(&marker_fmt.font_id, c))
@@ -11463,7 +11463,7 @@ blockquote {
             }
         }
 
-        ui.fonts(|f| f.layout_job(job))
+        ui.fonts_mut(|f| f.layout_job(job))
     }
 
     fn sheet_preview(title: &str, content: &str) -> String {
@@ -11546,31 +11546,27 @@ blockquote {
             .unwrap_or(120);
         if self.frame_count == shot_frame && !self.screenshot_requested {
             self.screenshot_requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        }
-        let mut save: Option<Arc<egui::ColorImage>> = None;
-        ctx.input(|i| {
-            for event in &i.raw.events {
-                if let egui::Event::Screenshot { image, .. } = event {
-                    save = Some(image.clone());
+            // The image arrives in this callback now, not as an input event.
+            // The request itself does not repaint, so the close is nudged.
+            let path = path.clone();
+            let ctx_for_close = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
                 }
-            }
-        });
-        if let Some(image) = save {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let pixels: Vec<u8> = image
-                .pixels
-                .iter()
-                .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
-                .collect();
-            if let Some(img) =
-                image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, pixels)
-            {
-                let _ = img.save(&path);
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let pixels: Vec<u8> = image
+                    .pixels
+                    .iter()
+                    .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
+                    .collect();
+                if let Some(img) =
+                    image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, pixels)
+                {
+                    let _ = img.save(&path);
+                }
+                ctx_for_close.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx_for_close.request_repaint();
+            });
         }
     }
 
@@ -11848,10 +11844,10 @@ blockquote {
             } else {
                 None
             };
-            let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                 Self::markdown_layouter(
                     ui,
-                    text,
+                    text.as_str(),
                     wrap_width,
                     base_size,
                     theme,
@@ -11863,7 +11859,7 @@ blockquote {
             let edit = egui::TextEdit::multiline(&mut sheet.content)
                 .font(editor.clone())
                 .desired_rows(24)
-                .frame(false)
+                .frame(egui::Frame::NONE)
                 .clip_text(false)
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
@@ -11897,7 +11893,7 @@ blockquote {
                 ui.ctx().memory(|m| m.has_focus(edit_id)) && ui.ctx().input(|i| i.focused);
             let current_selection = output.cursor_range.and_then(|range| {
                 let selected = range.as_sorted_char_range();
-                (selected.start != selected.end).then_some((selected.start, selected.end))
+                (selected.start != selected.end).then_some((selected.start.0, selected.end.0))
             });
             let show_selection = if editor_focused {
                 if let Some(range) = current_selection {
@@ -12108,31 +12104,18 @@ blockquote {
                 if editor_focused {
                     if let Some(state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
                         if let Some(cursor_range) = state.cursor.range(&galley) {
-                            let caret_galley_rect = galley.pos_from_cursor(&cursor_range.primary);
+                            let caret_galley_rect = galley.pos_from_cursor(cursor_range.primary);
                             let screen_rect = caret_galley_rect.translate(galley_pos.to_vec2());
                             // Caret height follows the actual row fonts
                             // (taller on headings, normal elsewhere); blank
                             // gap rows have no glyphs, so fall back to base.
-                            let row_nr = cursor_range.primary.row;
-                            let h = galley.rows.get(row_nr).map_or(base_size, |row| {
-                                ui.fonts(|f| {
-                                    let mut h = 0.0f32;
-                                    for g in &row.glyphs {
-                                        if let Some(sec) =
-                                            galley.job.sections.get(g.section_index as usize)
-                                        {
-                                            h = h.max(f.row_height(&sec.format.font_id));
-                                        }
-                                    }
-                                    if h <= 0.0 {
-                                        h = f.row_height(&editor);
-                                    }
-                                    h
-                                })
-                            });
+                            let row_nr = galley.layout_from_cursor(cursor_range.primary).row;
+                            // The row already knows its height, including the
+                            // section fonts that make heading rows taller.
+                            let h = galley.rows.get(row_nr).map_or(base_size, |row| row.height());
                             let center = screen_rect.center();
                             let now: f64 = ui.ctx().input(|i| i.time);
-                            let key = (sheet.content.len(), cursor_range.primary.ccursor.index);
+                            let key = (sheet.content.len(), cursor_range.primary.index.0);
                             if key != self.caret_key {
                                 self.caret_key = key;
                                 self.caret_blink_start = now;
@@ -12164,7 +12147,7 @@ blockquote {
                     let at = state
                         .cursor
                         .char_range()
-                        .map(|r| r.primary.index)
+                        .map(|r| r.primary.index.0)
                         .unwrap_or(0);
                     use egui::text::CCursor;
                     let row = galley.layout_from_cursor(CCursor::new(at)).row;
@@ -12240,7 +12223,7 @@ blockquote {
                                 let at = range.primary.index;
                                 if let Some(hit) = issues
                                     .iter()
-                                    .find(|i| i.start <= at && at <= i.end)
+                                    .find(|i| i.start <= at.0 && at.0 <= i.end)
                                     .cloned()
                                 {
                                     let caret_rect =
@@ -12324,7 +12307,7 @@ blockquote {
             if resp.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
                 if let Some(state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
                     if let Some(range) = state.cursor.char_range() {
-                        pending_url = Self::url_at_char(&sheet.content, range.primary.index);
+                        pending_url = Self::url_at_char(&sheet.content, range.primary.index.0);
                     }
                 }
             }
@@ -13447,7 +13430,7 @@ blockquote {
         };
         let caret = egui::TextEdit::load_state(ctx, self.editor_widget_id(sel))
             .and_then(|state| state.cursor.char_range())
-            .map(|range| range.primary.index)
+            .map(|range| range.primary.index.0)
             .unwrap_or(0);
         if let Some((start, end, mut headers, mut rows, mut aligns)) =
             Self::table_at(&content, caret)
@@ -14772,11 +14755,11 @@ blockquote {
         };
         if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
             if let Some(range) = state.cursor.char_range() {
-                let at: usize = range.primary.index.min(sheet.content.chars().count());
+                let at: usize = range.primary.index.0.min(sheet.content.chars().count());
                 let byte: usize = sheet.content.chars().take(at).map(|c| c.len_utf8()).sum();
                 sheet.content.insert_str(byte, text);
                 let mut c = range.primary;
-                c.index = at + text.chars().count();
+                c.index = (at + text.chars().count()).into();
                 state
                     .cursor
                     .set_char_range(Some(egui::text::CCursorRange::one(c)));
@@ -22093,8 +22076,8 @@ blockquote {
                 x1 = x0 + 3.0;
             }
             out.push(egui::Rect::from_min_max(
-                egui::pos2(galley_pos.x + x0, galley_pos.y + r.rect.min.y),
-                egui::pos2(galley_pos.x + x1, galley_pos.y + r.rect.max.y),
+                egui::pos2(galley_pos.x + x0, galley_pos.y + r.rect().min.y),
+                egui::pos2(galley_pos.x + x1, galley_pos.y + r.rect().max.y),
             ));
         }
         out
@@ -25372,8 +25355,11 @@ blockquote {
             self.preview_window_placed = true;
         }
         ctx.show_viewport_immediate(Self::preview_viewport_id(), builder, |vctx, _| {
-            egui::CentralPanel::default().show(vctx, |ui| {
-                self.render_preview_viewport(vctx, ui);
+            // Panels are drawn on a Ui now: the viewport hands out its root one.
+            vctx.root_ui(|root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    self.render_preview_viewport(vctx, ui);
+                });
             });
         });
     }
@@ -26897,35 +26883,40 @@ impl WritingApp {
             }
         };
         ctx.show_viewport_immediate(Self::present_viewport_id(), builder, |vctx, _| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(bg).inner_margin(if edge_to_edge {
-                    egui::Margin::same(0)
-                } else {
-                    egui::Margin::symmetric(32, 24)
-                }))
-                .show(vctx, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    // Audience viewport input: arrows/space advance, Esc ends.
-                    if vctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                        self.close_present();
-                        return;
-                    }
-                    let total = self.present_count_cached();
-                    if vctx.input_mut(|i| {
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
-                            || i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)
-                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-                    }) {
-                        self.present_step(1, total);
-                    }
-                    if vctx.input_mut(|i| {
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
-                            || i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp)
-                    }) {
-                        self.present_step(-1, total);
-                    }
-                    self.render_audience_viewport(vctx, ui);
-                });
+            // The viewport's root Ui is the panel parent in 0.37; clone the
+            // context so input can be read while it is borrowed.
+            let vctx = vctx.clone();
+            vctx.root_ui(|root| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(bg).inner_margin(if edge_to_edge {
+                        egui::Margin::same(0)
+                    } else {
+                        egui::Margin::symmetric(32, 24)
+                    }))
+                    .show(root, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        // Audience viewport input: arrows/space advance, Esc ends.
+                        if vctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                            self.close_present();
+                            return;
+                        }
+                        let total = self.present_count_cached();
+                        if vctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                                || i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)
+                                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+                        }) {
+                            self.present_step(1, total);
+                        }
+                        if vctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                                || i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp)
+                        }) {
+                            self.present_step(-1, total);
+                        }
+                        self.render_audience_viewport(&vctx, ui);
+                    });
+            });
         });
     }
 
@@ -30316,7 +30307,7 @@ impl eframe::App for WritingApp {
     /// a few of those at the scaled total.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let factor = self.scroll_speed;
-        let line_speed = ctx.input(|i| i.options.line_scroll_speed);
+        let line_speed = ctx.memory(|m| m.options.input_options.line_scroll_speed);
         let mut events = Vec::with_capacity(raw.events.len());
         for event in raw.events.drain(..) {
             match event {
@@ -30353,6 +30344,8 @@ impl eframe::App for WritingApp {
                                 unit: egui::MouseWheelUnit::Point,
                                 delta: step,
                                 modifiers,
+                                phase,
+                                source,
                             });
                         }
                     } else {
@@ -31188,7 +31181,7 @@ impl eframe::App for WritingApp {
                                                             &mut self.group_rename_draft,
                                                         )
                                                         .id(rename_id)
-                                                        .frame(false)
+                                                        .frame(egui::Frame::NONE)
                                                         .text_color(row_fg)
                                                         .hint_text("Group name")
                                                         .desired_width(f32::INFINITY),
@@ -31248,7 +31241,7 @@ impl eframe::App for WritingApp {
                                                 let full_label = format!("{}  {}", glyph, name);
                                                 let label_color = row_fg;
                                                 let room = child.available_width() - 4.0;
-                                                let full_width = child.fonts(|f| {
+                                                let full_width = child.fonts_mut(|f| {
                                                     f.layout(
                                                         full_label.clone(),
                                                         egui::FontId::proportional(15.0),
@@ -32677,6 +32670,13 @@ impl eframe::App for WritingApp {
 
 #[cfg(test)]
 mod tests {
+    /// Runs a frame and drops the texture deltas: epaint panics if a
+    /// `TexturesDelta` is dropped unapplied, and these tests draw no textures.
+    fn run_frame(ctx: &egui::Context, input: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
+        let mut output = ctx.run_ui(input, f);
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn omarchy_palette_maps_roles() {
         let text = "mode = \"dark\"\nbackground = \"#101010\"\nforeground = \"#e0e0e0\"\n\
@@ -33508,8 +33508,8 @@ mod tests {
                 egui::vec2(800.0, 600.0),
             ));
             input.events = events;
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     show_ui(ui, &c, &d);
                 });
             });
@@ -33561,8 +33561,8 @@ mod tests {
         // built directly with the embedded defaults.
         let text = "- lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua\n1. lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod\n> lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod\n";
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let galley = WritingApp::markdown_layouter(
                     ui,
                     text,
@@ -33689,11 +33689,11 @@ mod tests {
         // body starts near 544 pt (200 + 290 + its 54 pt inset). Before the
         // fix each of the 40 cards added 2 pt and it began past 646 pt.
         let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
-        let eb = editor.raw_bounds().expect("editor has bounds");
+        let eb = editor.rect();
         assert!(
-            eb.x0 <= 580.0,
+            eb.min.x <= 580.0,
             "the editor starts at x={} — the sheet list pushed it aside",
-            eb.x0
+            eb.min.x
         );
     }
 
@@ -33953,7 +33953,7 @@ mod tests {
 
         let mut app = sample_app();
         let ctx = egui::Context::default();
-        let line_speed = ctx.options(|o| o.line_scroll_speed);
+        let line_speed = ctx.memory(|m| m.options.input_options.line_scroll_speed);
 
         // A wheel notch becomes sub-8 pt point deltas (egui skips its
         // smoothing for those) totalling the scaled distance.
@@ -33963,6 +33963,8 @@ mod tests {
                 unit: egui::MouseWheelUnit::Line,
                 delta: egui::vec2(0.0, -1.0),
                 modifiers: Default::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
             }],
             ..Default::default()
         };
@@ -33992,6 +33994,8 @@ mod tests {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(3.0, -4.0),
                 modifiers: Default::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
             }],
             ..Default::default()
         };
@@ -34010,6 +34014,8 @@ mod tests {
                 unit: egui::MouseWheelUnit::Line,
                 delta: egui::vec2(0.0, 1.0),
                 modifiers: egui::Modifiers::CTRL,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
             }],
             ..Default::default()
         };
@@ -34055,7 +34061,8 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let _ = ctx.run(raw, |ctx| {
+            run_frame(&ctx, raw, |ui| {
+                let ctx = ui.ctx();
                 app.last_viewport_size = ctx.viewport_rect().size();
                 app.track_window_state(ctx);
             });
@@ -35786,7 +35793,7 @@ mod tests {
         let edit_id = app.editor_widget_id(0);
         let mut state = egui::TextEdit::load_state(&ctx, edit_id).unwrap_or_default();
         let mut cc = egui::text::CCursor::new(5);
-        cc.index = 5;
+        cc.index = 5.into();
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(cc)));
@@ -36681,12 +36688,12 @@ mod tests {
         let edit_id = app.editor_widget_id(0);
         let state = egui::TextEdit::load_state(&ctx, edit_id).expect("cursor stored");
         let range = state.cursor.char_range().expect("cursor set");
-        assert_eq!(range.primary.index, target);
+        assert_eq!(range.primary.index.0, target);
         // Oversized offsets clamp to the end instead of panicking.
         app.jump_to_offset(&ctx, 0, usize::MAX);
         let state = egui::TextEdit::load_state(&ctx, edit_id).expect("cursor stored");
         let range = state.cursor.char_range().expect("cursor set");
-        assert_eq!(range.primary.index, app.sheets[0].content.chars().count());
+        assert_eq!(range.primary.index.0, app.sheets[0].content.chars().count());
     }
 
     #[test]
@@ -36983,12 +36990,14 @@ mod tests {
         };
         let bytes = std::fs::read(path).expect("test font reads");
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             WritingApp::insert_editor_font(ctx, bytes.clone(), 0);
             // Same frame as the insert: still unbound, still built-in.
             assert_eq!(app.editor_font(ctx, 16.0), egui::FontId::proportional(16.0));
         });
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             let fid = app.editor_font(ctx, 16.0);
             assert!(
                 matches!(fid.family, egui::FontFamily::Name(_)),
@@ -37318,16 +37327,17 @@ mod tests {
             // means the first frame is a placeholder by design.
             let mut rects = Vec::new();
             for _ in 0..200 {
-                let output = ctx.run(raw.clone(), |ctx| {
+                let output = ctx.run_ui(raw.clone(), |ui| {
+                    let frame_ctx = ui.ctx().clone();
                     egui::CentralPanel::default()
                         .frame(
                             egui::Frame::new()
                                 .fill(app.theme.bg_app())
                                 .inner_margin(egui::Margin::same(0)),
                         )
-                        .show(ctx, |ui| {
+                        .show(ui, |ui| {
                             ui.set_min_size(ui.available_size());
-                            app.render_audience_viewport(ctx, ui);
+                            app.render_audience_viewport(&frame_ctx, ui);
                         });
                 });
                 app.poll_present_images(&ctx);
@@ -37757,8 +37767,8 @@ mod tests {
         // NOTE: __run_test_* empties fonts (zero-width glyphs), so this
         // drives a real context with the embedded default fonts instead.
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let mut el = ExportTheme::builtin().body.clone();
                 el.align = ExportAlign::Center;
                 let spans = WritingApp::parse_spans("Hi");
@@ -37774,7 +37784,7 @@ mod tests {
                 );
                 assert_eq!(job.wrap.max_width, 400.0);
                 assert_eq!(job.halign, egui::Align::Center);
-                let galley = ui.fonts(|f| f.layout_job(job));
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
                 assert!(!galley.rows.is_empty());
                 let rect = galley.rows[0].rect();
                 assert!(
@@ -37982,7 +37992,8 @@ mod tests {
         let slot = format!("Preview {family}");
         let named = egui::FontFamily::Name(slot.clone().into());
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             assert!(!WritingApp::preview_family_bound(ctx, &named));
             let (bytes, index) =
                 WritingApp::query_regular_face(&db, &family).expect("installed family resolves");
@@ -37990,7 +38001,8 @@ mod tests {
             // Same pass as the insert: still unbound by design.
             assert!(!WritingApp::preview_family_bound(ctx, &named));
         });
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             assert!(
                 WritingApp::preview_family_bound(ctx, &named),
                 "queued family binds on the following pass"
@@ -38435,7 +38447,7 @@ mod tests {
         // NB: `click()` sends an accesskit action, which only real widgets
         // handle. `simulate_click()` synthesizes a genuine pointer
         // press/release at the label's center — over the row text.
-        harness.get_by_label("Test Group").simulate_click();
+        harness.get_by_label("Test Group").click();
         harness.run();
         assert!(
             harness.state().row_clicked,
@@ -38469,7 +38481,7 @@ mod tests {
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut state.text)
                         .desired_width(f32::INFINITY)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .clip_text(false),
                 );
                 state.edit_rect = Some(resp.rect);
@@ -38477,8 +38489,8 @@ mod tests {
                 let mut cur = None;
                 if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
                     if let Some(r) = st.cursor.char_range() {
-                        cur = Some(r.primary.index);
-                        state.selected_len = r.primary.index.abs_diff(r.secondary.index);
+                        cur = Some(r.primary.index.0);
+                        state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
                     }
                 }
                 state.frame += 1;
@@ -38577,10 +38589,10 @@ mod tests {
                 }
                 let theme = ResolvedTheme::default();
                 let editor = egui::FontId::proportional(17.0);
-                let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                     WritingApp::markdown_layouter(
                         ui,
-                        text,
+                        text.as_str(),
                         wrap_width,
                         17.0,
                         theme,
@@ -38593,7 +38605,7 @@ mod tests {
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut state.text)
                         .font(egui::FontId::proportional(17.0))
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .clip_text(false)
                         .desired_width(f32::INFINITY)
                         .min_size(avail)
@@ -38603,7 +38615,7 @@ mod tests {
                 state.edit_rect = Some(resp.rect);
                 if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
                     if let Some(r) = st.cursor.char_range() {
-                        state.selected_len = r.primary.index.abs_diff(r.secondary.index);
+                        state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
                     }
                 }
             },
@@ -38667,10 +38679,10 @@ mod tests {
                 }
                 let theme = ResolvedTheme::default();
                 let editor = egui::FontId::proportional(17.0);
-                let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                     WritingApp::markdown_layouter(
                         ui,
-                        text,
+                        text.as_str(),
                         wrap_width,
                         17.0,
                         theme,
@@ -38682,7 +38694,7 @@ mod tests {
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut state.text)
                         .font(egui::FontId::proportional(17.0))
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .clip_text(false)
                         .desired_width(f32::INFINITY)
                         .layouter(&mut layouter)
@@ -38691,7 +38703,7 @@ mod tests {
                 state.edit_rect = Some(resp.rect);
                 if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
                     if let Some(r) = st.cursor.char_range() {
-                        state.selected_len = r.primary.index.abs_diff(r.secondary.index);
+                        state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
                     }
                 }
             },
@@ -39067,7 +39079,7 @@ mod tests {
         harness.state_mut().open_theme_editor(None);
         harness.run();
         wait_for_label(&mut harness, "Save theme");
-        harness.get_by_label("Save theme").simulate_click();
+        harness.get_by_label("Save theme").click();
         harness.run();
         harness.run();
         assert_eq!(harness.state().custom_themes.len(), 1);
@@ -39126,7 +39138,7 @@ mod tests {
         // Clicking a grid entry switches and persists the theme.
         harness.state_mut().app_theme = AppTheme::Dark;
         harness.run();
-        harness.get_by_label("Dracula").simulate_click();
+        harness.get_by_label("Dracula").click();
         harness.run();
         harness.run();
         assert!(harness.state().app_theme == AppTheme::Dracula);
@@ -39146,18 +39158,18 @@ mod tests {
         // First sheet card title in the default library.
         wait_for_label(&mut harness, "Welcome");
         let node = harness.get_by_label("Welcome");
-        let bounds = node.raw_bounds().expect("title label has bounds");
+        let bounds = node.rect();
         let start = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
         // Drop on the last card.
         wait_for_label(&mut harness, "Export Style Guide");
         let last = harness.get_by_label("Export Style Guide");
-        let lb = last.raw_bounds().expect("last title has bounds");
+        let lb = last.rect();
         let end = egui::pos2(
-            ((lb.x0 + lb.x1) / 2.0) as f32,
-            ((lb.y0 + lb.y1) / 2.0) as f32,
+            ((lb.min.x + lb.max.x) / 2.0) as f32,
+            ((lb.min.y + lb.max.y) / 2.0) as f32,
         );
 
         let before: Vec<String> = harness
@@ -39236,18 +39248,18 @@ mod tests {
         let notes_label = format!("{}  {}", icon::FOLDER, "Notes");
         wait_for_label(&mut harness, &notes_label);
         let node = harness.get_by_label(&notes_label);
-        let bounds = node.raw_bounds().expect("group label has bounds");
+        let bounds = node.rect();
         let start = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
         let drafts_label = format!("{}  {}", icon::FOLDER, "Drafts");
         wait_for_label(&mut harness, &drafts_label);
         let target = harness.get_by_label(&drafts_label);
-        let tb = target.raw_bounds().expect("target label has bounds");
+        let tb = target.rect();
         let end = egui::pos2(
-            ((tb.x0 + tb.x1) / 2.0) as f32,
-            ((tb.y0 + tb.y1) / 2.0) as f32 + 8.0,
+            ((tb.min.x + tb.max.x) / 2.0) as f32,
+            ((tb.min.y + tb.max.y) / 2.0) as f32 + 8.0,
         );
 
         let before: Vec<(String, Option<usize>)> = harness
@@ -39505,8 +39517,8 @@ mod tests {
             let mut checked = 0;
             for (a, b) in full.job.sections.iter().zip(dimmed.job.sections.iter()) {
                 assert_eq!(a.byte_range, b.byte_range);
-                let s = to_char(a.byte_range.start);
-                let e = to_char(a.byte_range.end);
+                let s = to_char(a.byte_range.start.0);
+                let e = to_char(a.byte_range.end.0);
                 // Mirror of the implementation's overlap rule.
                 if s < 12 && 0 < e {
                     // Inside the active range (or the trailing newline):
@@ -40052,7 +40064,7 @@ mod tests {
         harness.run();
 
         // Replace applies to the first match and moves on.
-        harness.get_by_label("Replace").simulate_click();
+        harness.get_by_label("Replace").click();
         harness.run();
         harness.run();
         let content = harness.state().sheets[sel].content.clone();
@@ -40170,10 +40182,10 @@ mod tests {
         let label = format!("{}  {}", icon::FOLDER, "Notes");
         wait_for_label(&mut harness, &label);
         let node = harness.get_by_label(&label);
-        let bounds = node.raw_bounds().expect("group row has bounds");
+        let bounds = node.rect();
         let at = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
         // Secondary press + release opens the row context menu.
         harness
@@ -40192,7 +40204,7 @@ mod tests {
         }
         harness.run();
         wait_for_label(&mut harness, "Rename group");
-        harness.get_by_label("Rename group").simulate_click();
+        harness.get_by_label("Rename group").click();
         harness.run();
         // Sheets header now edits the name; the draft is pre-selected so
         // typing replaces it, and Enter commits.
