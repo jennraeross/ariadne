@@ -458,7 +458,10 @@ fn omarchy_palette(dark: bool, color: impl Fn(&str) -> Option<Color32>) -> Theme
     let bg_app = pick("darker_background", pick("background", base.bg_app));
     let bg_panel = pick("dark_background", pick("background", base.bg_panel));
     let bg_sheets = pick("background", base.bg_sheets);
-    let ed_code_bg = pick("darker_background", pick("dark_background", base.ed_code_bg));
+    let ed_code_bg = pick(
+        "darker_background",
+        pick("dark_background", base.ed_code_bg),
+    );
 
     let text_main = readable_on(pick("foreground", base.text_main), bg_app, 7.0);
     let ed_text = readable_on(pick("foreground", base.ed_text), bg_sheets, 7.0);
@@ -469,7 +472,11 @@ fn omarchy_palette(dark: bool, color: impl Fn(&str) -> Option<Color32>) -> Theme
         bg_app,
         bg_panel,
         text_main,
-        text_bright: readable_on(pick("bright_foreground", pick("foreground", base.text_bright)), bg_app, 10.0),
+        text_bright: readable_on(
+            pick("bright_foreground", pick("foreground", base.text_bright)),
+            bg_app,
+            10.0,
+        ),
         text_dim: readable_on(muted, bg_app, 4.5),
         accent,
         ed_text,
@@ -32662,14 +32669,14 @@ mod tests {
 
     use super::{
         contrast_ratio, default_editor_font_size, default_scroll_speed, flatten_over, grammar,
-        omarchy_palette, Color32,
-        new_group_id, new_sheet_id, pdf_family_for, review_chip_colors, tinted_badge, AppTheme,
-        AttachedImage, Block, ConfirmDelete, DropZone, ExportAlign, ExportFormat, ExportTheme,
-        FocusScope, GdriveSync, GrammarState, Group, GroupSort, GroupStyle, MarkupKind,
-        MergeReport, OutlineEntry, PaletteCommand, PaneFocus, PdfFamily, PresentAspect, PresentTab,
-        PreviewCache, PreviewDoc, PreviewItem, ResolvedTheme, SavedLibrary, Section, SettingsTab,
-        Sheet, SidebarSelection, SlideLayout, SmartFilter, Snapshot, StyleEditState, Tombstone,
-        UpdateState, UpdateStatus, WindowState, WritingApp, PROFESSIONAL_STYLE,
+        new_group_id, new_sheet_id, omarchy_palette, pdf_family_for, review_chip_colors,
+        tinted_badge, AppTheme, AttachedImage, Block, Color32, ConfirmDelete, DropZone,
+        ExportAlign, ExportFormat, ExportTheme, FocusScope, GdriveSync, GrammarState, Group,
+        GroupSort, GroupStyle, MarkupKind, MergeReport, OutlineEntry, PaletteCommand, PaneFocus,
+        PdfFamily, PresentAspect, PresentTab, PreviewCache, PreviewDoc, PreviewItem, ResolvedTheme,
+        SavedLibrary, Section, SettingsTab, Sheet, SidebarSelection, SlideLayout, SmartFilter,
+        Snapshot, StyleEditState, Tombstone, UpdateState, UpdateStatus, WindowState, WritingApp,
+        PROFESSIONAL_STYLE,
     };
     use crate::icons as icon;
     use std::time::{Duration, SystemTime};
