@@ -31896,8 +31896,16 @@ impl eframe::App for WritingApp {
                                                 bottom: 3,
                                             })
                                             .show(ui, |ui| {
-                                                ui.set_min_width(width - 40.0);
-                                                ui.set_max_width(width - 40.0);
+                                                // The frame's own margins (14+12
+                                                // inner, 8+8 outer) come out of the
+                                                // row width. Subtracting less than
+                                                // all 42 made every card 2px wider
+                                                // than the list; over a long book
+                                                // that compounds into a wide gap
+                                                // between the list and the editor.
+                                                const CARD_CHROME: f32 = 42.0;
+                                                ui.set_min_width(width - CARD_CHROME);
+                                                ui.set_max_width(width - CARD_CHROME);
                                                 ui.vertical(|ui| {
                                                     ui.spacing_mut().item_spacing.y = 4.0;
                                                     ui.label(
@@ -33370,6 +33378,67 @@ mod tests {
         app.history.clear();
         app.selection = SidebarSelection::Group(0);
         app
+    }
+
+    /// Regression: sheet cards asked for `width - 40` inside a frame whose
+    /// margins total 42, so each card was 2 px wider than the list. One card
+    /// looked fine, but an imported book with dozens of chapters compounded
+    /// the error into a wide empty band between the sheet list and the editor
+    /// (the first EPUB import with 71 chapters exposed it).
+    #[test]
+    fn long_sheet_list_stays_inside_its_panel() {
+        use egui_kittest::kittest::Queryable as _;
+        use egui_kittest::Harness;
+
+        let _storage = isolate_storage();
+        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        harness.set_size(egui::vec2(1100.0, 720.0));
+
+        let now = SystemTime::now();
+        {
+            let app = harness.state_mut();
+            app.groups = vec![Group {
+                id: new_group_id(),
+                modified: now,
+                name: "A long imported book".to_string(),
+                section: Section::Documents,
+                expanded: true,
+                parent: None,
+            }];
+            app.sheets = (0..40)
+                .map(|i| Sheet {
+                    id: new_sheet_id(),
+                    conflict_of: None,
+                    section: Section::Documents,
+                    content: format!(
+                        "# Chapter {i}\n\nSee https://forums.spacebattles.com/threads/a-weavers-dystopia.1308939/\n"
+                    ),
+                    group: Some(0),
+                    trashed: false,
+                    modified: now,
+                    material: false,
+                    favorite: false,
+                    keywords: Vec::new(),
+                })
+                .collect();
+            app.selection = SidebarSelection::Group(0);
+            app.selected_sheet = 0;
+            app.selected_sheets = vec![0];
+            app.library_visible = true;
+            app.sheets_visible = true;
+        }
+        harness.run();
+
+        // The library is 200 pt and the sheet list 290 pt, so the editor
+        // body starts near 544 pt (200 + 290 + its 54 pt inset). Before the
+        // fix each of the 40 cards added 2 pt and it began past 646 pt.
+        let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        let eb = editor.raw_bounds().expect("editor has bounds");
+        assert!(
+            eb.x0 <= 580.0,
+            "the editor starts at x={} — the sheet list pushed it aside",
+            eb.x0
+        );
     }
 
     fn sheet_titles(app: &WritingApp) -> Vec<String> {
