@@ -10,7 +10,6 @@ repository = "https://github.com/jennraeross/ariadne"
 [dependencies]
 eframe = { version = "0.31", default-features = true }
 egui = "0.31"
-egui-phosphor = "0.9"
 directories = "6"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
