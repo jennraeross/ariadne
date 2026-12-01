@@ -7501,9 +7501,9 @@ blockquote {
     ) -> Vec<(egui::Pos2, egui::Pos2)> {
         use egui::text::CCursor;
         let end = end.max(start);
-        let start_c = galley.from_ccursor(CCursor::new(start));
-        let end_c = galley.from_ccursor(CCursor::new(end));
-        let (r0, r1) = (start_c.rcursor.row, end_c.rcursor.row);
+        let start_c = galley.layout_from_cursor(CCursor::new(start));
+        let end_c = galley.layout_from_cursor(CCursor::new(end));
+        let (r0, r1) = (start_c.row, end_c.row);
         let mut out = Vec::new();
         for (ri, r) in galley.rows.iter().enumerate() {
             if ri < r0 || ri > r1 {
@@ -7521,12 +7521,12 @@ blockquote {
             let row_left = xs[0];
             let row_right = xs[xs.len() - 1];
             let x0 = if ri == r0 {
-                galley.pos_from_ccursor(CCursor::new(start)).center().x
+                galley.pos_from_cursor(CCursor::new(start)).center().x
             } else {
                 row_left
             };
             let x1 = if ri == r1 {
-                galley.pos_from_ccursor(CCursor::new(end)).center().x
+                galley.pos_from_cursor(CCursor::new(end)).center().x
             } else {
                 row_right
             };
@@ -7534,7 +7534,7 @@ blockquote {
             if x1 - x0 < 3.0 {
                 x1 = x0 + 3.0;
             }
-            let y = galley_pos.y + r.rect.max.y - 2.0;
+            let y = galley_pos.y + r.rect().max.y - 2.0;
             out.push((
                 egui::pos2(galley_pos.x + x0, y),
                 egui::pos2(galley_pos.x + x1, y),
@@ -12113,7 +12113,7 @@ blockquote {
                             // Caret height follows the actual row fonts
                             // (taller on headings, normal elsewhere); blank
                             // gap rows have no glyphs, so fall back to base.
-                            let row_nr = cursor_range.primary.rcursor.row;
+                            let row_nr = cursor_range.primary.row;
                             let h = galley.rows.get(row_nr).map_or(base_size, |row| {
                                 ui.fonts(|f| {
                                     let mut h = 0.0f32;
@@ -12167,15 +12167,15 @@ blockquote {
                         .map(|r| r.primary.index)
                         .unwrap_or(0);
                     use egui::text::CCursor;
-                    let row = galley.from_ccursor(CCursor::new(at)).rcursor.row;
+                    let row = galley.layout_from_cursor(CCursor::new(at)).row;
                     let key = (sel, row);
                     if self.typewriter_last != Some(key) {
                         self.typewriter_last = Some(key);
                         if let Some(r) = galley.rows.get(row) {
                             ui.scroll_to_rect(
                                 egui::Rect::from_min_max(
-                                    galley_pos + r.rect.min.to_vec2(),
-                                    galley_pos + r.rect.max.to_vec2(),
+                                    galley_pos + r.rect().min.to_vec2(),
+                                    galley_pos + r.rect().max.to_vec2(),
                                 ),
                                 Some(egui::Align::Center),
                             );
@@ -12244,7 +12244,7 @@ blockquote {
                                     .cloned()
                                 {
                                     let caret_rect =
-                                        galley.pos_from_ccursor(egui::text::CCursor::new(at));
+                                        galley.pos_from_cursor(egui::text::CCursor::new(at));
                                     let anchor = egui::pos2(
                                         galley_pos.x + caret_rect.center().x + 8.0,
                                         galley_pos.y + caret_rect.max.y + 4.0,
@@ -14337,14 +14337,14 @@ blockquote {
         let mut last_archive_status: Option<String> = None;
         let mut last_import_status: Option<String> = None;
         for file in &dropped {
-            let (name, bytes) = if let Some(bytes) = &file.bytes {
-                let name = if file.name.is_empty() {
+            let (name, bytes) = if let Some(bytes) = file.bytes() {
+                let name = if file.name().is_empty() {
                     "image".to_string()
                 } else {
-                    file.name.clone()
+                    file.name().to_string()
                 };
                 (name, bytes.to_vec())
-            } else if let Some(path) = &file.path {
+            } else if let Some(path) = file.path() {
                 match std::fs::read(path) {
                     Ok(bytes) => (
                         path.file_name()
@@ -22062,9 +22062,9 @@ blockquote {
     ) -> Vec<egui::Rect> {
         use egui::text::CCursor;
         let end = end.max(start);
-        let start_c = galley.from_ccursor(CCursor::new(start));
-        let end_c = galley.from_ccursor(CCursor::new(end));
-        let (r0, r1) = (start_c.rcursor.row, end_c.rcursor.row);
+        let start_c = galley.layout_from_cursor(CCursor::new(start));
+        let end_c = galley.layout_from_cursor(CCursor::new(end));
+        let (r0, r1) = (start_c.row, end_c.row);
         let mut out = Vec::new();
         for (ri, r) in galley.rows.iter().enumerate() {
             if ri < r0 || ri > r1 {
@@ -22080,12 +22080,12 @@ blockquote {
             }
             xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let x0 = if ri == r0 {
-                galley.pos_from_ccursor(CCursor::new(start)).center().x
+                galley.pos_from_cursor(CCursor::new(start)).center().x
             } else {
                 xs[0]
             };
             let x1 = if ri == r1 {
-                galley.pos_from_ccursor(CCursor::new(end)).center().x
+                galley.pos_from_cursor(CCursor::new(end)).center().x
             } else {
                 xs[xs.len() - 1]
             };
