@@ -443,9 +443,10 @@ fn mix_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Maps the desktop's roles onto this app's. Omarchy names surfaces and accents;
-/// the editor roles are picked from them by meaning, and a key a theme omits
-/// keeps the built-in value for its mode, so a sparse theme still reads.
+/// Maps the desktop's roles onto this app's. Surfaces come from the theme's
+/// three background levels; text and accents are lifted until they are readable
+/// on the surface they sit on, because a terminal palette's colours are chosen
+/// for a terminal's own background, not for this app's panels.
 fn omarchy_palette(dark: bool, color: impl Fn(&str) -> Option<Color32>) -> ThemePalette {
     let base = if dark {
         AppTheme::Dark.palette()
@@ -454,39 +455,41 @@ fn omarchy_palette(dark: bool, color: impl Fn(&str) -> Option<Color32>) -> Theme
     };
     let pick = |key: &str, fallback: Color32| color(key).unwrap_or(fallback);
 
+    let bg_app = pick("darker_background", pick("background", base.bg_app));
+    let bg_panel = pick("dark_background", pick("background", base.bg_panel));
+    let bg_sheets = pick("background", base.bg_sheets);
+    let ed_code_bg = pick("darker_background", pick("dark_background", base.ed_code_bg));
+
+    let text_main = readable_on(pick("foreground", base.text_main), bg_app, 7.0);
+    let ed_text = readable_on(pick("foreground", base.ed_text), bg_sheets, 7.0);
+    let muted = pick("muted", base.text_dim);
+    let accent = readable_on(pick("accent", base.accent), bg_app, 4.5);
+
     ThemePalette {
-        bg_app: pick("background", base.bg_app),
-        bg_panel: pick("dark_background", base.bg_panel),
-        text_main: pick("foreground", base.text_main),
-        text_bright: pick("bright_foreground", pick("foreground", base.text_bright)),
-        text_dim: pick("muted", base.text_dim),
-        accent: pick("accent", base.accent),
-        ed_text: pick("foreground", base.ed_text),
-        ed_marker: pick("muted", base.ed_marker),
-        ed_heading: pick("yellow", base.ed_heading),
-        ed_code: pick("green", base.ed_code),
-        ed_code_bg: pick("darker_background", base.ed_code_bg),
-        ed_code_underline: pick("muted", base.ed_code_underline),
-        ed_quote: pick("blue", base.ed_quote),
-        ed_link_url: pick("blue", base.ed_link_url),
-        ed_dim2: pick("muted", base.ed_dim2),
-        ed_strike: pick("red", base.ed_strike),
-        ed_italic: pick("foreground", base.ed_italic),
+        bg_app,
+        bg_panel,
+        text_main,
+        text_bright: readable_on(pick("bright_foreground", pick("foreground", base.text_bright)), bg_app, 10.0),
+        text_dim: readable_on(muted, bg_app, 4.5),
+        accent,
+        ed_text,
+        ed_marker: readable_on(muted, bg_sheets, 3.0),
+        ed_heading: readable_on(pick("yellow", base.ed_heading), bg_sheets, 4.5),
+        ed_code: readable_on(pick("green", base.ed_code), bg_sheets, 4.5),
+        ed_code_bg,
+        ed_code_underline: readable_on(muted, bg_sheets, 3.0),
+        ed_quote: readable_on(pick("blue", base.ed_quote), bg_sheets, 4.5),
+        ed_link_url: readable_on(pick("blue", base.ed_link_url), bg_sheets, 4.5),
+        ed_dim2: readable_on(muted, bg_sheets, 3.0),
+        ed_strike: readable_on(pick("red", base.ed_strike), bg_sheets, 4.5),
+        ed_italic: ed_text,
         ed_caret: pick("accent", base.ed_caret),
-        grammar_spelling: pick("red", base.grammar_spelling),
-        ed_margin_mark: pick("muted", base.ed_margin_mark),
-        text_faint: pick("muted", base.text_faint),
-        card_selected: mix_rgb(
-            pick("background", base.bg_sheets),
-            pick("foreground", base.text_main),
-            0.16,
-        ),
-        card_hover: mix_rgb(
-            pick("background", base.bg_sheets),
-            pick("foreground", base.text_main),
-            0.08,
-        ),
-        bg_sheets: pick("background", base.bg_sheets),
+        grammar_spelling: readable_on(pick("red", base.grammar_spelling), bg_sheets, 4.5),
+        ed_margin_mark: readable_on(muted, bg_sheets, 3.0),
+        text_faint: readable_on(muted, bg_app, 3.0),
+        card_selected: mix_rgb(bg_sheets, ed_text, 0.16),
+        card_hover: mix_rgb(bg_sheets, ed_text, 0.08),
+        bg_sheets,
         bg_sheets_header: pick("dark_background", base.bg_sheets_header),
         bg_sidebar: pick("darker_background", base.bg_sidebar),
     }
@@ -4003,7 +4006,13 @@ fn contrasting_text(bg: Color32) -> Color32 {
 /// themes darken washed-out colors; dark themes lighten them. The returned
 /// color meets at least a 4.5:1 contrast ratio with `bg` when possible.
 fn readable_group_color(color: Color32, bg: Color32) -> Color32 {
-    if contrast_ratio(color, bg) >= 4.5 {
+    readable_on(color, bg, 4.5)
+}
+
+/// Lifts `color` toward black or white until it meets `min` contrast on `bg`.
+/// Used where a theme's own text colour is too close to its own surface.
+fn readable_on(color: Color32, bg: Color32, min: f32) -> Color32 {
+    if contrast_ratio(color, bg) >= min {
         return color;
     }
     let target = if relative_luminance(bg) < 0.4 {
@@ -4018,7 +4027,7 @@ fn readable_group_color(color: Color32, bg: Color32) -> Color32 {
             (color.g() as f32 + (target.g() as f32 - color.g() as f32) * t) as u8,
             (color.b() as f32 + (target.b() as f32 - color.b() as f32) * t) as u8,
         );
-        if contrast_ratio(blend, bg) >= 4.5 {
+        if contrast_ratio(blend, bg) >= min {
             return blend;
         }
     }
@@ -11517,18 +11526,26 @@ blockquote {
         ui.add_space((ui.clip_rect().height() / 2.0).max(0.0));
     }
 
-    /// Content in a readable-measure column at the left of the pane. Must be
-    /// used where vertical space is already bounded (e.g. inside a scroll
-    /// area); wrapping a bare panel collapses the content height.
+    /// Content in a readable-measure column, centred in whatever space the pane
+    /// has. Must be used where vertical space is already bounded (e.g. inside a
+    /// scroll area); wrapping a bare panel collapses the content height.
     ///
-    /// The column used to be centred, which on a wide window left a broad
-    /// empty band between the sheet list and the sheet itself. The text now
-    /// starts at the pane's edge, at a readable measure.
+    /// Narrower than the measure, the column fills the pane; wider, the spare
+    /// space splits either side so the text keeps its place on the page instead
+    /// of hugging the sheet list.
     fn measure_column(ui: &mut egui::Ui, max_w: f32, content: impl FnOnce(&mut egui::Ui)) {
-        let w = ui.available_width().min(max_w);
-        ui.vertical(|ui| {
-            ui.set_min_width(w);
-            ui.set_max_width(w);
+        let available = ui.available_width();
+        let w = available.min(max_w);
+        let pad = ((available - w) / 2.0).max(0.0);
+        let rect = ui.available_rect_before_wrap();
+        let inner = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + pad, rect.top()),
+            egui::vec2(w, rect.height()),
+        );
+        // A bounded child rect, not a nested horizontal: the editor wraps to the
+        // column, and a horizontal row would hand it the pane's width instead.
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_width(w);
             content(ui);
         });
     }
@@ -31982,7 +31999,10 @@ impl eframe::App for WritingApp {
                                         })
                                         .unwrap_or_default();
                                     let bg = if selected {
-                                        self.theme.accent_soft()
+                                        // Opaque: a translucent tint paints over whatever
+                                        // is behind it, and a second coat (selection, hover)
+                                        // doubles it into a fill the text cannot sit on.
+                                        flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
                                     } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
                                         self.theme.card_hover()
                                     } else {
@@ -32600,14 +32620,44 @@ mod tests {
                 .map(|c| Color32::from_rgb(c.0, c.1, c.2))
         };
         let palette = omarchy_palette(true, color);
-        assert_eq!(palette.bg_app, Color32::from_rgb(0x10, 0x10, 0x10));
-        assert_eq!(palette.text_main, Color32::from_rgb(0xe0, 0xe0, 0xe0));
-        assert_eq!(palette.ed_text, palette.text_main);
+        // Three surface levels: frame darkest, chrome in between, sheets on the base.
+        assert_eq!(palette.bg_app, Color32::from_rgb(0x08, 0x08, 0x08));
+        assert_eq!(palette.bg_panel, Color32::from_rgb(0x0c, 0x0c, 0x0c));
+        assert_eq!(palette.bg_sheets, Color32::from_rgb(0x10, 0x10, 0x10));
+        assert_eq!(palette.ed_text, Color32::from_rgb(0xe0, 0xe0, 0xe0));
         assert_eq!(palette.ed_heading, Color32::from_rgb(255, 255, 0));
         assert_eq!(palette.ed_code, Color32::from_rgb(0, 255, 0));
-        assert_eq!(palette.bg_sidebar, Color32::from_rgb(0x08, 0x08, 0x08));
         assert_ne!(palette.card_hover, palette.bg_sheets);
         assert_ne!(palette.card_selected, palette.card_hover);
+
+        // A terminal palette's colours are not chosen for these panels: every
+        // text role must still be readable where it is drawn.
+        assert!(contrast_ratio(palette.text_main, palette.bg_app) >= 7.0);
+        assert!(contrast_ratio(palette.ed_text, palette.bg_sheets) >= 7.0);
+        assert!(contrast_ratio(palette.text_dim, palette.bg_app) >= 4.5);
+        assert!(contrast_ratio(palette.accent, palette.bg_app) >= 4.5);
+
+        // A washed-out text colour is lifted rather than shipped as-is.
+        let dim = |key: &str| match key {
+            "background" => Some(Color32::from_rgb(16, 16, 16)),
+            "foreground" => Some(Color32::from_rgb(40, 40, 40)),
+            _ => None,
+        };
+        let lifted = omarchy_palette(true, dim);
+        assert!(contrast_ratio(lifted.text_main, lifted.bg_app) >= 7.0);
+
+        // The selected sheet card is a tint of the accent: flattened, it must
+        // still hold the bright text drawn on it, or the card turns into a
+        // block the title sinks into.
+        let theme = ResolvedTheme {
+            palette,
+            dark: true,
+        };
+        let card = flatten_over(theme.accent_soft(), theme.bg_sheets());
+        assert!(
+            contrast_ratio(theme.text_bright(), card) >= 4.5,
+            "selected card {card:?} too close to its text"
+        );
     }
 
     use super::{
