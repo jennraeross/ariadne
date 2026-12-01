@@ -5771,7 +5771,7 @@ blockquote {
         }
         // A focused text field (search, rename, goal draft, settings) owns
         // plain arrows and Return; the pane nav stays out of the way.
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         let (left, right, up, down, ret) = ctx.input_mut(|i| {
@@ -6138,9 +6138,9 @@ blockquote {
         }
         let max = (output.content_size.y - view.height()).max(0.0);
         let mut state = output.state;
-        let next = (state.offset.y + dy).clamp(0.0, max);
-        if next != state.offset.y {
-            state.offset.y = next;
+        let next = (state.offset().y + dy).clamp(0.0, max);
+        if next != state.offset().y {
+            state.offset().y = next;
             state.store(ctx, output.id);
             ctx.request_repaint();
         }
@@ -7987,7 +7987,7 @@ blockquote {
                 // inner area and is always present.
                 v.inner_rect
                     .map(|r| r.size())
-                    .or_else(|| Some(i.screen_rect().size())),
+                    .or_else(|| Some(i.viewport_rect().size())),
                 pos,
                 v.maximized.unwrap_or(false),
                 v.minimized.unwrap_or(false),
@@ -11551,7 +11551,7 @@ blockquote {
         );
         // A bounded child rect, not a nested horizontal: the editor wraps to the
         // column, and a horizontal row would hand it the pane's width instead.
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.set_width(w);
             content(ui);
         });
@@ -12024,7 +12024,7 @@ blockquote {
                 }
                 for (r, level) in &headings {
                     if *r < galley.rows.len() {
-                        let row = &galley.rows[*r].rect;
+                        let row = &galley.rows[*r].rect();
                         let y = galley_pos.y + (row.min.y + row.max.y) * 0.5;
                         let marks = "#".repeat(*level);
                         let x = galley_pos.x - 6.0;
@@ -12039,7 +12039,7 @@ blockquote {
                 }
                 for (r, mark, color) in &margin_marks {
                     if let Some(row) = galley.rows.get(*r) {
-                        let y = galley_pos.y + (row.rect.min.y + row.rect.max.y) * 0.5;
+                        let y = galley_pos.y + (row.rect().min.y + row.rect().max.y) * 0.5;
                         ui.painter().text(
                             egui::Pos2::new(galley_pos.x - 6.0, y),
                             egui::Align2::RIGHT_CENTER,
@@ -23597,7 +23597,7 @@ blockquote {
         // Listed once per opening, not once per frame: the db is cached.
         let families = self.system_font_families();
         let mut close = false;
-        let screen = ctx.screen_rect();
+        let screen = ctx.viewport_rect();
         let size = Vec2::new(
             (screen.width() - 60.0).clamp(720.0, 900.0),
             (screen.height() - 60.0).clamp(560.0, 680.0),
@@ -23738,7 +23738,7 @@ blockquote {
                                         .clicked()
                                     {
                                         apply_theme = Some(*theme);
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                             },
@@ -24754,7 +24754,7 @@ blockquote {
                     .collect::<String>()
             })
             .unwrap_or_default();
-        let screen = ctx.screen_rect();
+        let screen = ctx.viewport_rect();
         let size = Vec2::new(
             (screen.width() - 60.0).clamp(720.0, 900.0),
             (screen.height() - 60.0).clamp(520.0, 640.0),
@@ -26754,7 +26754,7 @@ impl WritingApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
             // screen_rect is the canvas rect: always available on web,
             // where viewport inner_rect is empty.
-            let full = ctx.screen_rect().size();
+            let full = ctx.viewport_rect().size();
             let bg = self.theme.bg_app();
             let mut open = true;
             let mut do_close = false;
@@ -27614,7 +27614,7 @@ impl WritingApp {
                             }
                             if ui.selectable_label(matched == Some(name), name).clicked() {
                                 apply_preset = Some(Some(name));
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                     }
@@ -29707,7 +29707,7 @@ impl WritingApp {
                                                         keyword.clone(),
                                                         None,
                                                     ));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 for (hex, label) in GROUP_COLORS {
                                                     let c = Self::present_color_from_hex(hex)
@@ -29729,7 +29729,7 @@ impl WritingApp {
                                                             keyword.clone(),
                                                             Some(hex.to_string()),
                                                         ));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             },
@@ -30314,6 +30314,7 @@ impl eframe::App for WritingApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         if self.screenshot_path.is_some() {
             ctx.request_repaint();
         }
@@ -30334,7 +30335,7 @@ impl eframe::App for WritingApp {
         // Fallback geometry for persistence. Wayland offers no window
         // position, so egui's inner_rect is empty there; the screen rect
         // always reflects the current inner area in points.
-        self.last_viewport_size = ctx.screen_rect().size();
+        self.last_viewport_size = ctx.viewport_rect().size();
         self.track_window_state(ctx);
         self.handle_screenshot(ctx);
         self.poll_saves(ctx);
@@ -30350,7 +30351,7 @@ impl eframe::App for WritingApp {
         // itself) would otherwise show the desktop between the sheet list and
         // the editor.
         ctx.layer_painter(egui::LayerId::background()).rect_filled(
-            ctx.screen_rect(),
+            ctx.viewport_rect(),
             0.0,
             self.theme.bg_app(),
         );
@@ -30572,7 +30573,7 @@ impl eframe::App for WritingApp {
                     // Visible pane switcher: library + sheets + editor,
                     // sheets + editor, or the editor alone.
                     let narrow_dashboard =
-                        self.dashboard_open() && ui.ctx().screen_rect().width() < 1100.0;
+                        self.dashboard_open() && ui.ctx().viewport_rect().width() < 1100.0;
                     let pane_mode = if !self.sheets_visible {
                         2u8
                     } else if !self.library_visible {
@@ -30866,7 +30867,7 @@ impl eframe::App for WritingApp {
         // give it the library's space; the library returns as soon as the
         // dashboard closes.
         let dashboard_open = self.dashboard_open();
-        let screen_width = ctx.screen_rect().width();
+        let screen_width = ctx.viewport_rect().width();
         let narrow_dashboard = dashboard_open && screen_width < 1100.0;
         // Below ~980pt even the sheet list leaves no readable measure next
         // to the dashboard. Treat the dashboard as the sheet-navigation
@@ -30874,15 +30875,15 @@ impl eframe::App for WritingApp {
         let very_narrow_dashboard = dashboard_open && screen_width < 980.0;
         let _ = egui::Panel::left("groups")
             .resizable(true)
-            .default_width(200.0)
-            .max_width(240.0)
+            .default_size(200.0)
+            .max_size(240.0)
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_sidebar())
                     .inner_margin(egui::Margin::symmetric(8, 2)),
             )
-            .show_animated(
-                ctx,
+            .show_animated_inside(
+                ui,
                 self.library_visible && chrome_visible && !self.zen_mode && !narrow_dashboard,
                 |ui| {
                     #[derive(Clone)]
@@ -31251,11 +31252,11 @@ impl eframe::App for WritingApp {
                                         resp.context_menu(|ui| {
                                             if ui.button("Rename group").clicked() {
                                                 action = Some(TreeAction::RenameGroup(gi));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if ui.button("New subgroup here").clicked() {
                                                 action = Some(TreeAction::NewSubgroup(gi));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             let style = self.group_style(gi);
                                             ui.menu_button("Icon", |ui| {
@@ -31268,7 +31269,7 @@ impl eframe::App for WritingApp {
                                                 {
                                                     action =
                                                         Some(TreeAction::SetGroupIcon(gi, None));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 for (key, glyph, label) in GROUP_ICONS {
                                                     let current =
@@ -31288,7 +31289,7 @@ impl eframe::App for WritingApp {
                                                             gi,
                                                             Some(key.to_string()),
                                                         ));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             });
@@ -31296,7 +31297,7 @@ impl eframe::App for WritingApp {
                                                 if ui.button("No color").clicked() {
                                                     action =
                                                         Some(TreeAction::SetGroupColor(gi, None));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 for (hex, label) in GROUP_COLORS {
                                                     let c = Self::present_color_from_hex(hex)
@@ -31325,7 +31326,7 @@ impl eframe::App for WritingApp {
                                                             gi,
                                                             Some(hex.to_string()),
                                                         ));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             });
@@ -31352,14 +31353,14 @@ impl eframe::App for WritingApp {
                                                         action = Some(TreeAction::SetGroupSort(
                                                             gi, sort,
                                                         ));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             });
                                             ui.separator();
                                             if ui.button("Delete group").clicked() {
                                                 action = Some(TreeAction::DeleteGroup(gi));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                         });
                                         if resp.hovered() {
@@ -31680,12 +31681,12 @@ impl eframe::App for WritingApp {
 
         let _ = egui::Panel::left("sheets")
             .resizable(true)
-            .default_width(290.0)
-            .min_width(230.0)
-            .max_width(320.0)
+            .default_size(290.0)
+            .min_size(230.0)
+            .max_size(320.0)
             .frame(egui::Frame::new().fill(self.theme.bg_sheets()))
-            .show_animated(
-                ctx,
+            .show_animated_inside(
+                ui,
                 self.sheets_visible
                     && chrome_visible
                     && !self.zen_mode
@@ -31852,7 +31853,7 @@ impl eframe::App for WritingApp {
                                                     .clicked()
                                                 {
                                                     self.set_group_sort(g, option);
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                             }
                                         },
@@ -32231,7 +32232,7 @@ impl eframe::App for WritingApp {
                                             {
                                                 card_action =
                                                     Some(CardAction::ToggleMaterial(idx));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             let is_favorite = self
                                                 .sheets
@@ -32248,20 +32249,20 @@ impl eframe::App for WritingApp {
                                             {
                                                 card_action =
                                                     Some(CardAction::ToggleFavorite(idx));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if ui.button("Move to Trash").clicked() {
                                                 card_action = Some(CardAction::Delete(idx));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                         } else {
                                             if ui.button("Restore").clicked() {
                                                 card_action = Some(CardAction::Restore(idx));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if ui.button("Delete forever").clicked() {
                                                 card_action = Some(CardAction::DeleteForever(idx));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                         }
                                     });
@@ -32357,9 +32358,9 @@ impl eframe::App for WritingApp {
 
         let _ = egui::Panel::right("dashboard")
             .resizable(true)
-            .default_width(300.0)
-            .min_width(260.0)
-            .max_width(320.0)
+            .default_size(300.0)
+            .min_size(260.0)
+            .max_size(320.0)
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_sheets_header())
@@ -32380,7 +32381,7 @@ impl eframe::App for WritingApp {
                     .fill(self.theme.bg_panel())
                     .inner_margin(egui::Margin::symmetric(12, 5)),
             )
-            .show_animated(ctx, !self.zen_mode && !self.present_window_open, |ui| {
+            .show_animated_inside(ui, !self.zen_mode && !self.present_window_open, |ui| {
                 // Count what is open, including material sheets; unlike goals
                 // and export, the status line is about the text in front of you.
                 let targets = self.editor_targets();
@@ -33993,7 +33994,7 @@ mod tests {
                 },
             );
             let _ = ctx.run(raw, |ctx| {
-                app.last_viewport_size = ctx.screen_rect().size();
+                app.last_viewport_size = ctx.viewport_rect().size();
                 app.track_window_state(ctx);
             });
         };
@@ -37713,7 +37714,7 @@ mod tests {
                 assert_eq!(job.halign, egui::Align::Center);
                 let galley = ui.fonts(|f| f.layout_job(job));
                 assert!(!galley.rows.is_empty());
-                let rect = galley.rows[0].rect;
+                let rect = galley.rows[0].rect();
                 assert!(
                     rect.min.x < 0.0 && rect.max.x > 0.0,
                     "centered row straddles x=0, got {rect:?}",
