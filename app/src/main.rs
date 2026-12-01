@@ -11517,19 +11517,23 @@ blockquote {
         ui.add_space((ui.clip_rect().height() / 2.0).max(0.0));
     }
 
-    /// Content in a readable-measure column at the left of the pane. Must be
-    /// used where vertical space is already bounded (e.g. inside a scroll
-    /// area); wrapping a bare panel collapses the content height.
+    /// Content in a readable-measure column, centred in whatever space the pane
+    /// has. Must be used where vertical space is already bounded (e.g. inside a
+    /// scroll area); wrapping a bare panel collapses the content height.
     ///
-    /// The column used to be centred, which on a wide window left a broad
-    /// empty band between the sheet list and the sheet itself. The text now
-    /// starts at the pane's edge, at a readable measure.
+    /// Narrower than the measure, the column fills the pane; wider, the spare
+    /// space splits either side so the text keeps its place on the page instead
+    /// of hugging the sheet list.
     fn measure_column(ui: &mut egui::Ui, max_w: f32, content: impl FnOnce(&mut egui::Ui)) {
-        let w = ui.available_width().min(max_w);
-        ui.vertical(|ui| {
-            ui.set_min_width(w);
-            ui.set_max_width(w);
-            content(ui);
+        let available = ui.available_width();
+        let w = available.min(max_w);
+        let pad = ((available - w) / 2.0).max(0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                content(ui);
+            });
         });
     }
 
