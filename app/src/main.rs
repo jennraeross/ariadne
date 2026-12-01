@@ -399,6 +399,99 @@ enum SidebarSelection {
     Sheet(usize),
 }
 
+/// The desktop palette, resolved once at startup. `None` when there is no
+/// Omarchy theme (or on wasm), in which case "Follow desktop" shows the dark one.
+static DESKTOP_THEME: std::sync::OnceLock<Option<(ThemePalette, bool)>> =
+    std::sync::OnceLock::new();
+
+fn desktop_theme() -> Option<(ThemePalette, bool)> {
+    DESKTOP_THEME.get().copied().flatten()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_desktop_theme() {
+    let _ = DESKTOP_THEME.set(omarchy_theme::discover(None).and_then(|files| {
+        let text = std::fs::read_to_string(&files.colors).ok()?;
+        let map = omarchy_theme::parse_pairs(&text);
+        let dark = map
+            .get("mode")
+            .map(|mode| !mode.eq_ignore_ascii_case("light"))
+            .unwrap_or(true);
+        let color = |key: &str| {
+            map.get(key)
+                .and_then(|hex| omarchy_theme::parse_hex(hex))
+                .map(|c| Color32::from_rgba_unmultiplied(c.0, c.1, c.2, c.3))
+        };
+        Some((omarchy_palette(dark, color), dark))
+    }));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_desktop_theme() {
+    let _ = DESKTOP_THEME.set(None);
+}
+
+/// Linear mix of two colours; used for the card states, which must stay ordered
+/// (rest → hover → selected) whatever the theme's contrast.
+fn mix_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |a: u8, b: u8| (a as f32 * (1.0 - t) + b as f32 * t).round() as u8;
+    Color32::from_rgb(
+        channel(a.r(), b.r()),
+        channel(a.g(), b.g()),
+        channel(a.b(), b.b()),
+    )
+}
+
+/// Maps the desktop's roles onto this app's. Omarchy names surfaces and accents;
+/// the editor roles are picked from them by meaning, and a key a theme omits
+/// keeps the built-in value for its mode, so a sparse theme still reads.
+fn omarchy_palette(dark: bool, color: impl Fn(&str) -> Option<Color32>) -> ThemePalette {
+    let base = if dark {
+        AppTheme::Dark.palette()
+    } else {
+        AppTheme::Light.palette()
+    };
+    let pick = |key: &str, fallback: Color32| color(key).unwrap_or(fallback);
+
+    ThemePalette {
+        bg_app: pick("background", base.bg_app),
+        bg_panel: pick("dark_background", base.bg_panel),
+        text_main: pick("foreground", base.text_main),
+        text_bright: pick("bright_foreground", pick("foreground", base.text_bright)),
+        text_dim: pick("muted", base.text_dim),
+        accent: pick("accent", base.accent),
+        ed_text: pick("foreground", base.ed_text),
+        ed_marker: pick("muted", base.ed_marker),
+        ed_heading: pick("yellow", base.ed_heading),
+        ed_code: pick("green", base.ed_code),
+        ed_code_bg: pick("darker_background", base.ed_code_bg),
+        ed_code_underline: pick("muted", base.ed_code_underline),
+        ed_quote: pick("blue", base.ed_quote),
+        ed_link_url: pick("blue", base.ed_link_url),
+        ed_dim2: pick("muted", base.ed_dim2),
+        ed_strike: pick("red", base.ed_strike),
+        ed_italic: pick("foreground", base.ed_italic),
+        ed_caret: pick("accent", base.ed_caret),
+        grammar_spelling: pick("red", base.grammar_spelling),
+        ed_margin_mark: pick("muted", base.ed_margin_mark),
+        text_faint: pick("muted", base.text_faint),
+        card_selected: mix_rgb(
+            pick("background", base.bg_sheets),
+            pick("foreground", base.text_main),
+            0.16,
+        ),
+        card_hover: mix_rgb(
+            pick("background", base.bg_sheets),
+            pick("foreground", base.text_main),
+            0.08,
+        ),
+        bg_sheets: pick("background", base.bg_sheets),
+        bg_sheets_header: pick("dark_background", base.bg_sheets_header),
+        bg_sidebar: pick("darker_background", base.bg_sidebar),
+    }
+}
+
 /// App chrome color scheme. Dark is the original look; the rest are
 /// popular editor palettes expressed through the same roles, so every
 /// surface re-skins through the table in [`AppTheme::palette`].
@@ -406,6 +499,8 @@ enum SidebarSelection {
 enum AppTheme {
     #[default]
     Dark,
+    /// Follow the desktop: the Omarchy palette, read at startup (native only).
+    Desktop,
     Light,
     Gruvbox,
     GruvboxLight,
@@ -461,6 +556,7 @@ struct ThemePalette {
 impl AppTheme {
     fn title(self) -> &'static str {
         match self {
+            AppTheme::Desktop => "Follow desktop",
             AppTheme::Dark => "Dark",
             AppTheme::Light => "Light",
             AppTheme::Gruvbox => "Gruvbox",
@@ -482,9 +578,10 @@ impl AppTheme {
     }
 
     /// Every selectable theme, in menu order.
-    fn all() -> [AppTheme; 17] {
+    fn all() -> [AppTheme; 18] {
         use AppTheme::*;
         [
+            Desktop,
             Dark,
             Light,
             Gruvbox,
@@ -538,6 +635,9 @@ impl AppTheme {
 
     /// Whether the chrome base is the dark `egui::Visuals`.
     fn is_dark(self) -> bool {
+        if self == AppTheme::Desktop {
+            return desktop_theme().map(|(_, dark)| dark).unwrap_or(true);
+        }
         !matches!(
             self,
             AppTheme::Light
@@ -553,7 +653,13 @@ impl AppTheme {
 
     /// Full color table for this theme.
     fn palette(self) -> ThemePalette {
+        if self == AppTheme::Desktop {
+            return desktop_theme()
+                .map(|(palette, _)| palette)
+                .unwrap_or_else(|| AppTheme::Dark.palette());
+        }
         match self {
+            AppTheme::Desktop => unreachable!("handled above"),
             AppTheme::Dark => ThemePalette {
                 bg_app: Color32::from_rgb(40, 40, 40),
                 bg_panel: Color32::from_rgb(48, 48, 49),
@@ -3992,6 +4098,7 @@ impl MergeReport {
 
 impl WritingApp {
     fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
+        load_desktop_theme();
         let mut fonts = egui::FontDefinitions::default();
         icons::add_to_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
@@ -23571,10 +23678,13 @@ blockquote {
                                 match self.settings_tab {
                                 SettingsTab::Appearance => {
                 Self::dashboard_section(ui, self.theme, "THEME");
-                for (label, themes, grid_id) in [
-                    ("Dark", AppTheme::dark_themes().to_vec(), "theme grid dark"),
-                    ("Light", AppTheme::light_themes().to_vec(), "theme grid light"),
-                ] {
+                let mut sections: Vec<(&str, Vec<AppTheme>, &str)> = Vec::new();
+                if desktop_theme().is_some() {
+                    sections.push(("Desktop", vec![AppTheme::Desktop], "theme grid desktop"));
+                }
+                sections.push(("Dark", AppTheme::dark_themes().to_vec(), "theme grid dark"));
+                sections.push(("Light", AppTheme::light_themes().to_vec(), "theme grid light"));
+                for (label, themes, grid_id) in sections {
                     let mut shown: Vec<AppTheme> = Vec::new();
                     if themes.contains(&self.app_theme) {
                         shown.push(self.app_theme);
@@ -32476,8 +32586,33 @@ impl eframe::App for WritingApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn omarchy_palette_maps_roles() {
+        let text = "mode = \"dark\"\nbackground = \"#101010\"\nforeground = \"#e0e0e0\"\n\
+                    accent = \"#88ccff\"\nred = \"#ff0000\"\nyellow = \"#ffff00\"\n\
+                    green = \"#00ff00\"\nblue = \"#0000ff\"\nmuted = \"#808080\"\n\
+                    dark_background = \"#0c0c0c\"\ndarker_background = \"#080808\"\n\
+                    lighter_background = \"#202020\"\nbright_foreground = \"#ffffff\"";
+        let map = omarchy_theme::parse_pairs(text);
+        let color = |key: &str| {
+            map.get(key)
+                .and_then(|hex| omarchy_theme::parse_hex(hex))
+                .map(|c| Color32::from_rgb(c.0, c.1, c.2))
+        };
+        let palette = omarchy_palette(true, color);
+        assert_eq!(palette.bg_app, Color32::from_rgb(0x10, 0x10, 0x10));
+        assert_eq!(palette.text_main, Color32::from_rgb(0xe0, 0xe0, 0xe0));
+        assert_eq!(palette.ed_text, palette.text_main);
+        assert_eq!(palette.ed_heading, Color32::from_rgb(255, 255, 0));
+        assert_eq!(palette.ed_code, Color32::from_rgb(0, 255, 0));
+        assert_eq!(palette.bg_sidebar, Color32::from_rgb(0x08, 0x08, 0x08));
+        assert_ne!(palette.card_hover, palette.bg_sheets);
+        assert_ne!(palette.card_selected, palette.card_hover);
+    }
+
     use super::{
         contrast_ratio, default_editor_font_size, default_scroll_speed, flatten_over, grammar,
+        omarchy_palette, Color32,
         new_group_id, new_sheet_id, pdf_family_for, review_chip_colors, tinted_badge, AppTheme,
         AttachedImage, Block, ConfirmDelete, DropZone, ExportAlign, ExportFormat, ExportTheme,
         FocusScope, GdriveSync, GrammarState, Group, GroupSort, GroupStyle, MarkupKind,
