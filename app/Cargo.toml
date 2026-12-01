@@ -8,7 +8,7 @@ homepage = "https://github.com/jennraeross/ariadne"
 repository = "https://github.com/jennraeross/ariadne"
 
 [dependencies]
-eframe = { git = "https://github.com/storytold/egui", rev = "b9770908e0f304896f9658d239a7b29cf8af1564", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit"] }
+eframe = { git = "https://github.com/storytold/egui", rev = "b9770908e0f304896f9658d239a7b29cf8af1564", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "links", "wayland", "web_screen_reader", "x11"] }
 egui = { git = "https://github.com/storytold/egui", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
 directories = "6"
 uuid = { version = "1", features = ["v4"] }
@@ -46,6 +46,11 @@ web-time = { version = "1", features = ["serde"] }
 # loopback OAuth server, blocking HTTP). Gated in code with
 # `#[cfg(not(target_arch = "wasm32"))]`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Feature-only: eframe 0.37 builds winit with default features off and no
+# longer re-exports `winit/default`, so the Wayland pieces 0.31 had (dynamic
+# loading and client-side decorations) need naming here. Same winit as the
+# eframe patch below resolves to.
+winit = { version = "0.30.13", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 # The Omarchy theme reader is shared with clintegrator: no egui, so the app's
 # egui version does not matter. Pinned by rev like craft-libs.
 omarchy-theme = { version = "0.1", git = "https://github.com/jennraeross/clintegrator", rev = "7de5862e61ac96d691c3902baa0a56cf632a4211", package = "omarchy-theme" }
@@ -111,8 +116,7 @@ strip = true
 inherits = "release"
 strip = "none"
 
-# The fork's egui-winit needs the winit it tracks, and the app's direct egui
-# has to resolve to the same fork eframe comes from.
+# The fork's egui-winit needs the winit it tracks. Its own workspace patch
+# does not apply to this workspace, so the same patch has to be repeated here.
 [patch.crates-io]
-egui = { git = "https://github.com/storytold/egui", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
 winit = { git = "https://github.com/storytold/winit", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
