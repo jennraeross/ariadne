@@ -11773,14 +11773,14 @@ blockquote {
                     if let Some(range) = state.cursor.char_range() {
                         if range.primary.index == range.secondary.index {
                             if let Some((next, cursor)) =
-                                Self::handle_list_enter(&sheet.content, range.primary.index)
+                                Self::handle_list_enter(&sheet.content, range.primary.index.0)
                             {
                                 ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
                                 });
                                 sheet.content = next;
                                 let mut c = range.primary;
-                                c.index = cursor;
+                                c.index = cursor.into();
                                 c.prefer_next_row = true;
                                 let mut state = state;
                                 state
@@ -11803,7 +11803,7 @@ blockquote {
                         if range.primary.index == range.secondary.index {
                             if let Some((next, cursor)) = Self::handle_list_tab(
                                 &sheet.content,
-                                range.primary.index,
+                                range.primary.index.0,
                                 shift_tab,
                             ) {
                                 ui.input_mut(|i| {
@@ -11818,7 +11818,7 @@ blockquote {
                                 });
                                 sheet.content = next;
                                 let mut c = range.primary;
-                                c.index = cursor;
+                                c.index = cursor.into();
                                 c.prefer_next_row = true;
                                 let mut state = state;
                                 state
@@ -11838,7 +11838,7 @@ blockquote {
             let focus_range = if self.focus_mode {
                 let at = egui::TextEdit::load_state(ui.ctx(), edit_id)
                     .and_then(|st| st.cursor.char_range())
-                    .map(|r| r.primary.index)
+                    .map(|r| r.primary.index.0)
                     .unwrap_or(0);
                 Some(Self::focus_scope_range(
                     &sheet.content,
