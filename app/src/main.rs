@@ -19072,6 +19072,141 @@ blockquote {
         para
     }
 
+    /// Word list definitions for the markdown lists: one bullet level, one
+    /// decimal level. Numbering ids 1 and 2 are what the paragraphs reference.
+    fn craft_numbering() -> craft_wordmodel::numbering::Numbering {
+        use craft_wordmodel::numbering::{AbstractNum, Level, Num};
+        use craft_wordmodel::section::NumFormat;
+        let bullet = Level {
+            format: NumFormat::Bullet,
+            text: "•".to_string(),
+            indent: 18.0,
+            hanging: 18.0,
+            ..Default::default()
+        };
+        let decimal = Level {
+            format: NumFormat::Decimal,
+            text: "%1.".to_string(),
+            indent: 18.0,
+            hanging: 18.0,
+            ..Default::default()
+        };
+        craft_wordmodel::numbering::Numbering {
+            abstracts: vec![
+                AbstractNum {
+                    id: 0,
+                    levels: vec![bullet],
+                    ..Default::default()
+                },
+                AbstractNum {
+                    id: 1,
+                    levels: vec![decimal],
+                    ..Default::default()
+                },
+            ],
+            nums: vec![
+                Num {
+                    id: 1,
+                    abstract_id: 0,
+                    start_overrides: Vec::new(),
+                    level_overrides: Vec::new(),
+                },
+                Num {
+                    id: 2,
+                    abstract_id: 1,
+                    start_overrides: Vec::new(),
+                    level_overrides: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    /// A horizontal rule as Word draws it: an empty paragraph with a bottom
+    /// border, not a line of dashes.
+    fn craft_rule() -> craft_wordmodel::Paragraph {
+        use craft_wordmodel::props::{Border, BorderStyle, Borders};
+        let mut para = craft_wordmodel::Paragraph::new();
+        para.props.style = Some("Body".to_string());
+        para.props.borders = Some(Borders {
+            bottom: Some(Border {
+                style: BorderStyle::Single,
+                width: 0.5,
+                color: None,
+                space: 1.0,
+            }),
+            ..Default::default()
+        });
+        para
+    }
+
+    /// A display equation as a real Word equation object. The linear text is
+    /// what the app already renders; the LaTeX structure is not carried by
+    /// `Block::Math` yet, so this is an equation Word can edit, not a rebuild
+    /// of the LaTeX.
+    fn craft_math(text: &str) -> craft_wordmodel::Paragraph {
+        use craft_wordmodel::{InlineObject, Run};
+        let mut para = craft_wordmodel::Paragraph::new();
+        para.props.style = Some("Body".to_string());
+        para.props.align = Some(craft_wordmodel::Align::Center);
+        para.text.push('\u{FFFC}');
+        para.runs.push(Run {
+            len: '\u{FFFC}'.len_utf8(),
+            props: Default::default(),
+        });
+        para.objects.push(InlineObject::Equation {
+            linear: text.to_string(),
+            display: true,
+            math: Default::default(),
+        });
+        para
+    }
+
+    /// A task item with its box: the glyph is drawn in a symbol font so Word
+    /// shows a box, not an empty rectangle. The model has no paragraph-level
+    /// content controls yet, so this is not a clickable check box.
+    fn craft_task(done: bool, text: &str) -> craft_wordmodel::Paragraph {
+        use craft_wordmodel::{CharProps, Run};
+        let glyph = if done { '\u{2611}' } else { '\u{2610}' }.to_string();
+        let mut para = craft_wordmodel::Paragraph::new();
+        para.props.style = Some("Body".to_string());
+        let mut props = CharProps::default();
+        props.font = Some("Segoe UI Symbol".to_string());
+        para.text.push_str(&glyph);
+        para.runs.push(Run {
+            len: glyph.len(),
+            props,
+        });
+        para.text.push(' ');
+        para.runs.push(Run {
+            len: 1,
+            props: CharProps::default(),
+        });
+        for span in Self::parse_spans(text) {
+            if span.text.is_empty() {
+                continue;
+            }
+            let mut p = CharProps::default();
+            if span.bold {
+                p.bold = Some(true);
+            }
+            if span.italic {
+                p.italic = Some(true);
+            }
+            if span.code {
+                p.font = Some("Courier New".to_string());
+            }
+            if let Some(href) = &span.href {
+                p.link = Some(href.clone());
+            }
+            para.text.push_str(&span.text);
+            para.runs.push(Run {
+                len: span.text.len(),
+                props: p,
+            });
+        }
+        para
+    }
+
     /// A pipe table as a real Word table: one row of header cells in bold,
     /// then the body rows, with the column alignment the markdown declared.
     fn craft_table(
@@ -19192,6 +19327,7 @@ blockquote {
         use craft_wordmodel::{Block as WmBlock, SectionProps};
         let mut doc = craft_wordmodel::Document::default();
         doc.styles = std::sync::Arc::new(Self::craft_stylesheet(theme));
+        doc.numbering = std::sync::Arc::new(Self::craft_numbering());
         let link_color = theme.link_color;
         let mut first = true;
         for idx in idxs {
@@ -19221,22 +19357,30 @@ blockquote {
                         Self::craft_para(&t, style, theme, link_color, false)
                     }
                     Block::Bullet(t) => {
-                        Self::craft_para(&format!("• {t}"), "Body", theme, link_color, false)
+                        let mut para = Self::craft_para(&t, "Body", theme, link_color, false);
+                        para.props.numbering =
+                            Some(craft_wordmodel::props::NumRef { num: 1, level: 0 });
+                        para
                     }
-                    Block::Numbered(n, t) => {
-                        Self::craft_para(&format!("{n}. {t}"), "Body", theme, link_color, false)
+                    Block::Numbered(_, t) => {
+                        let mut para = Self::craft_para(&t, "Body", theme, link_color, false);
+                        para.props.numbering =
+                            Some(craft_wordmodel::props::NumRef { num: 2, level: 0 });
+                        para
                     }
-                    Block::Task(done, t) => Self::craft_para(
-                        &format!("{} {t}", if done { "☑" } else { "☐" }),
-                        "Body",
-                        theme,
-                        link_color,
-                        false,
-                    ),
+                    Block::Task(done, t) => Self::craft_task(done, &t),
                     Block::Quote(t) => Self::craft_para(&t, "Quote", theme, link_color, false),
                     Block::Code(t) => Self::craft_para(&t, "Code", theme, link_color, false),
-                    Block::Hr => Self::craft_para("—", "Body", theme, link_color, false),
-                    Block::Math(t) => Self::craft_para(&t, "Body", theme, link_color, false),
+                    Block::Hr => {
+                        doc.body
+                            .push(std::sync::Arc::new(WmBlock::Para(Self::craft_rule())));
+                        continue;
+                    }
+                    Block::Math(t) => {
+                        doc.body
+                            .push(std::sync::Arc::new(WmBlock::Para(Self::craft_math(&t))));
+                        continue;
+                    }
                     Block::Para(t) => Self::craft_para(&t, "Body", theme, link_color, false),
                     // Tables and images come next; their text is kept so the
                     // slice does not silently drop content.
@@ -39513,7 +39657,7 @@ mod tests {
                 .chars()
                 .filter(|c| c.is_alphanumeric() || *c == '•')
                 .collect();
-            if clean.len() < 2 || clean.starts_with("http") {
+            if clean.chars().count() < 2 || clean.starts_with("http") {
                 continue;
             }
             assert!(
