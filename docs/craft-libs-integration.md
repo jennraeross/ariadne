@@ -22,14 +22,14 @@ Everything below is egui-free.
 | # | Improvement | Crates | Status |
 |---|---|---|---|
 | 1 | **Manuscript import** — drop a `.docx`, `.doc`, `.odt`, `.rtf`, `.html`, `.epub` and get a sheet | `craft-docx`, `craft-doc-binary`, `craft-odf[text]`, `craft-rtf[doc]`, `craft-html[flow]`, `craft-epub`, `craft-markdown`, `craft-flow`, `craft-wordmodel` | **in progress** |
-| 2 | **DOCX export that Word understands** — real Heading styles, numbered lists, clickable links, OMML equations, document properties | `craft-docx`, `craft-flow`, `craft-wordmodel`, `craft-math` | todo (approach below) |
-| 3 | **EPUB 3 export** — nav document, metadata, cover, per-chapter XHTML | `craft-epub` | todo |
+| 2 | **DOCX export that Word understands** — real Heading styles, numbered lists, clickable links, OMML equations, document properties | `craft-docx`, `craft-flow`, `craft-wordmodel`, `craft-math` | done (2026-12-02) |
+| 3 | **EPUB 3 export** — nav document, metadata, cover, per-chapter XHTML | `craft-epub` | done (2026-12-02) |
 | 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | todo |
 | 5 | **Real RTF tables** instead of space-aligned columns | `craft-rtf[doc]` | todo |
 | 6 | **Present → PPTX** — masters, layouts, notes rather than hand-built slides | `craft-pptx` | todo |
-| 7 | **Dialogs that don't freeze the window** on slow mounts | `craft-dialogs` (no `ui`) | todo |
+| 7 | **Dialogs that don't freeze the window** on slow mounts | `craft-dialogs` (no `ui`) | done (2026-12-01) |
 | 8 | **ODT export** for LibreOffice users | `craft-odf[text]` | todo |
-| 9 | **Full installed-font list** — Font Manager, Adobe Fonts, per-user Windows fonts | `craft-font-catalog` | todo |
+| 9 | **Full installed-font list** — Font Manager, Adobe Fonts, per-user Windows fonts | `craft-font-catalog` | done (2026-12-01) |
 | 10 | **Settings backup, recovery, migrations** | `craft-settings` | todo |
 
 Not adopting: `craft-markdown` as the editor parser (subset: no task lists,
@@ -71,7 +71,8 @@ or theme mapping is involved, which is what keeps this cheap.
   dropped and a line that is only the marker disappears, so
   Word/PDF-converted books keep their line structure without being
   littered with backslashes.
-- Equations are exported as nothing by `craft-markdown` (no LaTeX path yet).
+- Equations are exported as nothing by `craft-markdown` (no LaTeX path yet);
+  a craft-libs change is with craftsmith to carry the tree through.
 - A heading level used for both chapters and section breaks can split too
   finely; the importer has no author intent to go on.
 
@@ -100,9 +101,15 @@ Word's Quote style does map.
 
 **Users see:** headings in Word's navigation pane and automatic TOC, real
 list numbering, clickable links, equations that stay equations, and document
-properties. Today `export_docx_bytes` writes only `word/document.xml`: no
-`styles.xml`, no `numbering.xml`, bullets as `•` text, links as `text (url)`,
-maths flattened to Unicode.
+properties.
+
+**Landed 2026-12-02:** `export_docx_bytes` builds a `craft_wordmodel`
+document and `craft-docx` writes it — named styles from the export theme,
+`numbering.xml` with restarts, real hyperlinks, OMML equations (the sheet's
+LaTeX is parsed into a tree, so a fraction stays a fraction), and a
+section/page setup from `@page`. The old writer is gone. Task items are the
+U+2611/U+2610 glyphs until `wordmodel` carries paragraph-level content
+controls.
 
 **Work (revised after reading the exporter):** replace the internals of
 `export_docx_bytes` in place rather than swapping in `craft_docx::write` — the
@@ -135,9 +142,12 @@ file without repair.
 complaints: EPUB 3 package, nav document, creator/language/modified metadata,
 cover, one XHTML per sheet with the sheet title as `h1`.
 
-**Work:** replace the hand-built OPF 2.0/NCX package in `export_epub_bytes`
-with `craft_epub::Book` + `write`; the chapter XHTML built by
-`blocks_html_fragment` stays the content.
+**Landed 2026-12-02:** `export_epub_bytes` hands the chapters, stylesheet
+and images to `craft_epub::Book` + `write`; the chapter XHTML built by
+`blocks_html_fragment` stays the content. The package is EPUB 3 with a nav
+document and the NCX kept for older readers, a stable `urn:uuid` derived
+from the book, `dcterms:modified`, an author and language from Settings, and
+an optional cover image.
 
 ## 4. Proofing beyond US English
 
@@ -200,3 +210,7 @@ resetting, and settings survive upgrades through migrations.
 - 2026-11-26: EPUB import splits chapters (spine items and, for whole-book
   files, top-level headings), in a group named after the file; navigation and
   cover pages skipped. Library footer button added for the manual path.
+- 2026-12-02: DOCX switched to `craft-docx` (old writer deleted); EPUB
+  switched to `craft-epub`; author, eBook language and cover settings.
+- 2026-12-02: equations keep their LaTeX — DOCX gets an OMML tree, HTML/EPUB
+  get MathML, PDF keeps the readable linear form.

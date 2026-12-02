@@ -2926,9 +2926,14 @@ enum Block {
         rows: Vec<Vec<String>>,
         aligns: Vec<ExportAlign>,
     },
-    /// A display equation (`$$ ... $$`), already converted from LaTeX to
-    /// readable Unicode for the exports and preview.
-    Math(String),
+    /// A display equation (`$$ ... $$`). `text` is the readable linear form
+    /// the PDF/Markdown exports and the preview draw; `latex` is the source
+    /// the sheet wrote, so Word gets a real equation tree and HTML/EPUB can
+    /// carry MathML.
+    Math {
+        text: String,
+        latex: Option<String>,
+    },
 }
 
 /// One presentation slide (iA Presenter model): the heading becomes the
@@ -12908,7 +12913,7 @@ blockquote {
             if in_math {
                 if let Some(end) = raw.find("$$") {
                     math_buf.push_str(&raw[..end]);
-                    blocks.push(Block::Math(Self::latex_to_unicode(math_buf.trim())));
+                    blocks.push(Self::math_block(math_buf.trim()));
                     math_buf.clear();
                     in_math = false;
                 } else {
@@ -12920,7 +12925,7 @@ blockquote {
             if let Some(rest) = raw.trim_start().strip_prefix("$$") {
                 let inner = rest.trim_end();
                 if let Some(end) = inner.rfind("$$") {
-                    blocks.push(Block::Math(Self::latex_to_unicode(inner[..end].trim())));
+                    blocks.push(Self::math_block(inner[..end].trim()));
                 } else {
                     in_math = true;
                     math_buf.push_str(rest);
@@ -13005,7 +13010,7 @@ blockquote {
             blocks.push(Block::Code(code_buf));
         }
         if in_math {
-            blocks.push(Block::Math(Self::latex_to_unicode(math_buf.trim())));
+            blocks.push(Self::math_block(math_buf.trim()));
         }
         Self::extract_tables(blocks)
     }
@@ -13015,6 +13020,15 @@ blockquote {
     /// superscripts/subscripts, text groups, and accents — enough to read
     /// inline and display math in every export without a typesetting
     /// engine. Unknown commands fall back to their bare name.
+    /// A display-equation block: the readable form plus the LaTeX it came
+    /// from. Equations without LaTeX (imported as plain text) still work.
+    fn math_block(latex: &str) -> Block {
+        Block::Math {
+            text: Self::latex_to_unicode(latex),
+            latex: Some(latex.to_string()),
+        }
+    }
+
     fn latex_to_unicode(src: &str) -> String {
         fn superscript(s: &str) -> String {
             const MAP: &[(char, char)] = &[
@@ -13928,7 +13942,7 @@ blockquote {
                 | Block::Quote(_)
                 | Block::Code(_)
                 | Block::Table { .. }
-                | Block::Math(_) => current.visual.push(block),
+                | Block::Math { .. } => current.visual.push(block),
             }
         }
         flush(&mut current, &mut slides, &mut first);
@@ -15230,11 +15244,18 @@ blockquote {
                     out.push_str("</tbody>\n</table>\n");
                     i += 1;
                 }
-                Block::Math(t) => {
-                    out.push_str(&format!(
-                        "<p class=\"math\" style=\"text-align:center\">{}</p>\n",
-                        Self::escape_html(t)
-                    ));
+                Block::Math { text, latex } => {
+                    out.push_str("<p class=\"math\" style=\"text-align:center\">");
+                    match latex {
+                        // The sheet wrote LaTeX: emit MathML, which readers
+                        // that support it (EPUB 3, browsers) can set properly.
+                        Some(src) => {
+                            let nodes = craft_wordmodel::math_latex::parse_latex(src);
+                            out.push_str(&craft_math::mathml::to_mathml(&nodes, true, text));
+                        }
+                        None => out.push_str(&Self::escape_html(text)),
+                    }
+                    out.push_str("</p>\n");
                     i += 1;
                 }
                 Block::Image { alt, src } => {
@@ -15629,7 +15650,7 @@ blockquote {
                         }
                         out.push_str("\\par\n");
                     }
-                    Block::Math(t) => {
+                    Block::Math { text: t, .. } => {
                         let bb =
                             Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
                         out.push_str(&block(
@@ -16619,7 +16640,7 @@ blockquote {
                             push(&mut items, line, &theme.code, false);
                         }
                     }
-                    Block::Math(t) => push(&mut items, t.clone(), &theme.body, false),
+                    Block::Math { text, .. } => push(&mut items, text.clone(), &theme.body, false),
                     Block::Hr => push(&mut items, "---".to_string(), &theme.body, false),
                     Block::Para(t) => push(
                         &mut items,
@@ -16936,7 +16957,7 @@ blockquote {
                             )));
                         }
                     }
-                    Block::Math(text) => items.push(PdfBlock::Text((
+                    Block::Math { text, .. } => items.push(PdfBlock::Text((
                         text.clone(),
                         17.0,
                         false,
@@ -17523,7 +17544,7 @@ blockquote {
                         }
                         has_body = true;
                     }
-                    Block::Math(text) => {
+                    Block::Math { text, .. } => {
                         body_paras.push(para(
                             &Self::parse_spans(text),
                             false,
@@ -18962,11 +18983,10 @@ blockquote {
         para
     }
 
-    /// A display equation as a real Word equation object. The linear text is
-    /// what the app already renders; the LaTeX structure is not carried by
-    /// `Block::Math` yet, so this is an equation Word can edit, not a rebuild
-    /// of the LaTeX.
-    fn craft_math(text: &str) -> craft_wordmodel::Paragraph {
+    /// A display equation as a real Word equation object. `text` is the
+    /// readable linear form and `latex`, when present, becomes the equation
+    /// tree so Word shows the fraction/radical/matrix the author wrote.
+    fn craft_math(text: &str, latex: Option<&str>) -> craft_wordmodel::Paragraph {
         use craft_wordmodel::{InlineObject, Run};
         let mut para = craft_wordmodel::Paragraph::new();
         para.props.style = Some("Body".to_string());
@@ -18976,10 +18996,19 @@ blockquote {
             len: '\u{FFFC}'.len_utf8(),
             props: Default::default(),
         });
+        // The LaTeX the sheet wrote becomes the equation tree, so Word shows
+        // a fraction/radical/matrix it can edit rather than a linear string.
+        let math = match latex {
+            Some(src) => craft_wordmodel::math::Math {
+                nodes: craft_wordmodel::math_latex::parse_latex(src),
+                ..Default::default()
+            },
+            None => Default::default(),
+        };
         para.objects.push(InlineObject::Equation {
             linear: text.to_string(),
             display: true,
-            math: Default::default(),
+            math,
         });
         para
     }
@@ -19202,9 +19231,12 @@ blockquote {
                             .push(std::sync::Arc::new(WmBlock::Para(Self::craft_rule())));
                         continue;
                     }
-                    Block::Math(t) => {
+                    Block::Math { text, latex } => {
                         doc.body
-                            .push(std::sync::Arc::new(WmBlock::Para(Self::craft_math(&t))));
+                            .push(std::sync::Arc::new(WmBlock::Para(Self::craft_math(
+                                &text,
+                                latex.as_deref(),
+                            ))));
                         continue;
                     }
                     Block::Para(t) => Self::craft_para(&t, "Body", theme, link_color, false),
@@ -20480,7 +20512,10 @@ blockquote {
                     (*align as u8).hash(state);
                 }
             }
-            Block::Math(t) => t.hash(state),
+            Block::Math { text, latex } => {
+                text.hash(state);
+                latex.hash(state);
+            }
         }
     }
 
@@ -21391,11 +21426,11 @@ blockquote {
                             );
                         }
                     }
-                    Block::Math(t) => {
+                    Block::Math { text, .. } => {
                         self.push_preview_body(
                             ctx,
                             &mut items,
-                            t,
+                            text,
                             &theme,
                             content_w,
                             scale,
@@ -26552,7 +26587,7 @@ impl WritingApp {
                 }
                 ui.add_space(6.0 * scale);
             }
-            Block::Math(text) => {
+            Block::Math { text, .. } => {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         RichText::new(text)
@@ -26657,7 +26692,7 @@ impl WritingApp {
                     h += lines.max(1.0) * size * 1.3 + 6.0 * scale;
                     has_text = true;
                 }
-                Block::Math(text) => {
+                Block::Math { text, .. } => {
                     let size = 22.0 * scale;
                     h += 6.0 * scale + wrapped_h(text, size, content_w);
                     has_text = true;
@@ -39432,6 +39467,65 @@ mod tests {
         assert!(styles.contains("Title"), "title style defined");
     }
 
+    /// The sheet's LaTeX survives parsing, and the exports use it: Word gets
+    /// a real fraction, HTML/EPUB get MathML, while the readable text stays
+    /// for PDF and Markdown.
+    #[test]
+    fn equations_keep_their_latex_for_word_and_mathml() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        let content = "$$\\frac{a}{b}$$";
+        let blocks = app.content_blocks(content);
+        assert!(
+            matches!(&blocks[0], Block::Math { text, latex }
+                if text == "a/b" && latex.as_deref() == Some("\\frac{a}{b}")),
+            "parse keeps both the readable form and the LaTeX"
+        );
+
+        app.sheets[0].content = format!("# Math\n\n{content}");
+        let docx = app.export_docx_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .unwrap_or_default();
+        assert!(document.contains("<m:oMath"), "Word equation object");
+        assert!(
+            document.contains("<m:f>") && document.contains("<m:num>"),
+            "the fraction is a structure, not the linear text 'a/b'"
+        );
+
+        let html = app.export_html(&[0]);
+        assert!(html.contains("<math"), "MathML in the HTML export");
+        assert!(html.contains("display=\"block\""), "as a display equation");
+
+        let epub = app.export_epub_bytes(&[0]);
+        let epub_entries = parse_zip_deflate(&epub).expect("valid epub");
+        let chapter = epub_entries
+            .iter()
+            .find(|(n, _)| n.starts_with("OEBPS/chapter") && n.ends_with(".xhtml"))
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .unwrap_or_default();
+        assert!(chapter.contains("<math"), "MathML in the EPUB chapter");
+    }
+
+    /// An equation with no LaTeX (plain text, e.g. one an importer could not
+    /// structure) still renders as readable text rather than breaking.
+    #[test]
+    fn equation_without_latex_falls_back_to_text() {
+        let _storage = isolate_storage();
+        let app = sample_app();
+        let blocks = vec![Block::Math {
+            text: "x + 1".to_string(),
+            latex: None,
+        }];
+        let mut images = super::ImageStore::default();
+        let html = app.blocks_html_fragment(&blocks, &mut images, false);
+        assert!(html.contains("x + 1"), "readable equation text");
+        assert!(!html.contains("<math"), "no MathML without a tree");
+    }
+
     #[test]
     fn updates_palette_command_opens_updates_tab() {
         // The command palette exposes both update flows.
@@ -41409,7 +41503,7 @@ mod tests {
         let blocks = WritingApp::parse_blocks(&app.sheets[0].content);
         assert!(blocks
             .iter()
-            .any(|b| matches!(b, Block::Math(t) if t == "a/b ≤ ∞")));
+            .any(|b| matches!(b, Block::Math { text, .. } if text == "a/b ≤ ∞")));
         let para = blocks
             .iter()
             .find_map(|b| match b {

@@ -308,6 +308,7 @@ dependencies = [
  "craft-font-catalog",
  "craft-html",
  "craft-markdown",
+ "craft-math",
  "craft-odf",
  "craft-rtf",
  "craft-wordmodel",
