@@ -39043,10 +39043,17 @@ mod tests {
     /// querying right after a single `run()` flakes on busy machines.
     fn wait_for_label<App>(harness: &mut egui_kittest::Harness<'_, App>, label: &str) {
         use egui_kittest::kittest::Queryable as _;
-        for _ in 0..100 {
+        // A node can appear only after a background worker wakes the app
+        // (grammar, fonts, imports), and a loaded CI runner delivers that
+        // wake late. Steps are free; give the worker time between them
+        // instead of failing after a fixed number of frames.
+        for attempt in 0..400 {
             harness.step();
             if harness.query_all_by_label(label).next().is_some() {
                 return;
+            }
+            if attempt % 4 == 3 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
         panic!("timed out waiting for labeled node: {label}");
@@ -40138,7 +40145,10 @@ mod tests {
         assert!(flagged, "background lint never flagged the typo");
 
         // The fix popup offers the correction; taking it fixes the sheet.
-        // The AccessKit node can lag the lint cache by a frame or two.
+        // The AccessKit node can lag the lint cache by a frame or two, and the
+        // worker's wake can arrive late on a loaded runner.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        harness.run();
         wait_for_label(&mut harness, "→ The");
         let fix = harness.get_by_label("→ The");
         fix.click();
