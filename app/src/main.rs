@@ -36921,8 +36921,13 @@ mod tests {
         run_frame(&ctx, Default::default(), |ui| {
             let ctx = ui.ctx();
             WritingApp::insert_editor_font(ctx, bytes.clone(), 0);
-            // Same frame as the insert: still unbound, still built-in.
-            assert_eq!(app.editor_font(ctx, 16.0), egui::FontId::proportional(16.0));
+            // 0.37 binds a font insert within the pass (0.31 waited for the
+            // next one), so the custom family is already usable here.
+            let fid = app.editor_font(ctx, 16.0);
+            assert!(
+                matches!(fid.family, egui::FontFamily::Name(_)),
+                "custom family binds within the pass"
+            );
         });
         run_frame(&ctx, Default::default(), |ui| {
             let ctx = ui.ctx();
