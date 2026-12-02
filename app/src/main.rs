@@ -14348,8 +14348,7 @@ blockquote {
             #[cfg(target_arch = "wasm32")]
             let (name, bytes): (String, Vec<u8>) = {
                 self.status =
-                    "Dropped files can't be read in the browser build; use Import manuscript."
-                        .to_string();
+                    "Manuscript import isn't available in the browser build yet".to_string();
                 skipped += 1;
                 break;
             };
@@ -14709,7 +14708,7 @@ blockquote {
         }
         #[cfg(not(feature = "dialogs"))]
         {
-            self.status = "Drop the manuscript onto the window to import it".to_string();
+            self.status = "Manuscript import isn't available in the browser build yet".to_string();
         }
     }
 
@@ -23663,7 +23662,7 @@ blockquote {
         let screen = ctx.viewport_rect();
         let size = Vec2::new(
             (screen.width() - 60.0).clamp(720.0, 900.0),
-            (screen.height() - 60.0).clamp(560.0, 680.0),
+            (screen.height() - 60.0).clamp(560.0, 760.0),
         );
         egui::Window::new("Settings")
             .id(egui::Id::new("settings_modal"))
@@ -23859,12 +23858,6 @@ blockquote {
                 Self::dashboard_section(ui, self.theme, "INTERFACE");
                 Self::dashboard_card(ui, self.theme, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Scale")
-                                .size(13.0)
-                                .strong()
-                                .color(self.theme.text_bright()),
-                        );
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -23885,6 +23878,7 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut scale, 0.75..=2.0)
+                            .text("Interface scale")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -23910,12 +23904,6 @@ blockquote {
                 ui.add_space(8.0);
                 Self::dashboard_card(ui, self.theme, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Scroll speed")
-                                .size(13.0)
-                                .strong()
-                                .color(self.theme.text_bright()),
-                        );
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -23949,6 +23937,7 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut speed, 0.25..=4.0)
+                            .text("Scroll speed")
                             .step_by(0.05)
                             .show_value(false),
                     );
