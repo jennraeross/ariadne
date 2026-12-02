@@ -217,7 +217,7 @@ resetting, and settings survive upgrades through migrations.
 - 2026-12-02: spelling variety (American, British, Canadian, Australian,
   Indian) in Settings › Checking; Harper was built for American only. Other
   languages and hyphenation wait on `craft-proof`.
-- 2026-12-02: PDF layout measures real glyph advances (`ttf-parser`) for
+- 2026-12-02: PDF layout measures real glyph advances (`skrifa`) for
   the fonts it embeds, hyphenates long words (`craft-text`), and justifies
   by stretching spaces; a justified paragraph's last line stays flush left.
   A theme whose families are not installed now falls back to an embedded

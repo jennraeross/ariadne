@@ -24,9 +24,9 @@ flate2 = "1"
 # pure Rust; pinned exact while krilla is pre-1.0.
 krilla = { version = "=0.8.2", default-features = false, features = ["simple-text", "raster-images"] }
 fontdb = "=0.24.0"
-# Glyph advances for PDF line breaking and justification (the same parser
-# fontdb uses, so the versions agree).
-ttf-parser = "0.25"
+# Glyph advances for PDF line breaking and justification. The same font
+# stack krilla embeds with, so layout and output agree.
+skrifa = "0.42"
 harper-core = "3.0.0"
 log = "0.4"
 # Installed fonts beyond fontdb's list: font managers, Adobe Fonts, Flatpak.

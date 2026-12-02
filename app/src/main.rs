@@ -16486,19 +16486,22 @@ blockquote {
                 self.query_generic_font(mono, bold)
             };
             let Some(font) = font else { continue };
-            let Ok(face) = ttf_parser::Face::parse(&font.bytes, font.index) else {
+            use skrifa::instance::{LocationRef, Size};
+            use skrifa::MetadataProvider;
+            let Ok(face) = skrifa::FontRef::from_index(&font.bytes, font.index) else {
                 continue;
             };
-            let upem = face.units_per_em();
-            if upem == 0 {
-                continue;
-            }
-            let upem = upem as f32;
+            let upem = face
+                .metrics(Size::unscaled(), LocationRef::default())
+                .units_per_em
+                .max(1) as f32;
+            let glyphs = face.glyph_metrics(Size::unscaled(), LocationRef::default());
+            let charmap = face.charmap();
             let mut widths: HashMap<char, f32> = HashMap::new();
             for c in chars {
-                if let Some(glyph) = face.glyph_index(c) {
-                    if let Some(advance) = face.glyph_hor_advance(glyph) {
-                        widths.insert(c, advance as f32 / upem);
+                if let Some(glyph) = charmap.map(c) {
+                    if let Some(advance) = glyphs.advance_width(glyph) {
+                        widths.insert(c, advance / upem);
                     }
                 }
             }
