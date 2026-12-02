@@ -399,6 +399,48 @@ enum SidebarSelection {
     Sheet(usize),
 }
 
+/// What one dropped file turned out to be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DroppedKind {
+    Image,
+    Sheet,
+    Archive,
+    Skipped,
+}
+
+/// Bytes a browser drag has finished reading. The frame never waits on a
+/// file read: the read completes on the wasm task and lands here.
+#[cfg(target_arch = "wasm32")]
+static WEB_DROPS: std::sync::Mutex<Vec<(String, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_arch = "wasm32")]
+fn web_drops_spawn(file: egui::DroppedFileHandle, ctx: egui::Context) {
+    let name = file
+        .path()
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "image".to_string());
+    wasm_bindgen_futures::spawn_local(async move {
+        let read = file.bytes_async().await;
+        if let Ok(bytes) = read {
+            if let Ok(mut queue) = WEB_DROPS.lock() {
+                queue.push((name, bytes));
+            }
+            // A repaint is what makes the next frame pick the bytes up.
+            ctx.request_repaint();
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_drops_drain() -> Vec<(String, Vec<u8>)> {
+    WEB_DROPS
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
+}
+
 /// Screenshot runs need identical pixels: animations settle instantly and the
 /// caret holds still. Read once; the harness is the only thing that sets it.
 fn screenshot_deterministic() -> bool {
@@ -14327,92 +14369,58 @@ blockquote {
 
     /// Pick image files and attach them, inserting `![name](attachment:id)`
     /// references at the editor cursor (or appended when it has no focus).
-    /// Attach files dropped anywhere onto the window: image bytes are
-    /// stored and referenced in the sheet. Browser drags carry `bytes`
-    /// directly; Finder drags carry a `path` that is read here.
+    /// Attach files dropped anywhere onto the window: image bytes are stored
+    /// and referenced in the sheet. Native drags carry a path that is read
+    /// here; browser drags carry bytes that are read asynchronously and
+    /// queued, so the frame never blocks on a file read.
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut skipped = 0usize;
+
+        #[cfg(target_arch = "wasm32")]
+        jobs.extend(web_drops_drain());
+
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
+        for file in &dropped {
+            #[cfg(target_arch = "wasm32")]
+            web_drops_spawn(file.clone(), ctx.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            match file.bytes() {
+                Ok(bytes) => {
+                    let name = file
+                        .path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "image".to_string());
+                    jobs.push((name, bytes));
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        if jobs.is_empty() {
             return;
         }
+
         let mut images = 0usize;
         let mut text_sheets = 0usize;
         let mut archives = 0usize;
-        let mut skipped = 0usize;
-        let mut last_archive_status: Option<String> = None;
-        let mut last_import_status: Option<String> = None;
-        for file in &dropped {
-            // On the web a dropped file is read asynchronously (bytes_async) and
-            // this handler is synchronous, so the drop is refused loudly rather
-            // than done silently: the overlay no longer promises it either.
-            #[cfg(target_arch = "wasm32")]
-            let (name, bytes): (String, Vec<u8>) = {
-                self.status =
-                    "Manuscript import isn't available in the browser build yet".to_string();
-                skipped += 1;
-                break;
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            let (name, bytes) = {
-                let name = file
-                    .path()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "image".to_string());
-                match file.bytes() {
-                    Ok(bytes) => (name, bytes),
-                    Err(_) => {
-                        skipped += 1;
-                        continue;
-                    }
-                }
-            };
-            let ext = std::path::Path::new(&name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if ext == "zip" {
-                match self.import_project_archive_bytes(&bytes) {
-                    Ok(message) => {
-                        archives += 1;
-                        last_archive_status = Some(message);
-                    }
-                    Err(e) => {
-                        self.status = format!("Archive import failed: {e}");
-                        skipped += 1;
-                    }
-                }
-                continue;
-            }
-            if let Some(format) = import::sniff(&name, &bytes) {
-                if self.import_manuscript(&name, &bytes, format) {
-                    last_import_status = Some(self.status.clone());
+        let mut detailed_status: Option<String> = None;
+        for (name, bytes) in &jobs {
+            match self.import_dropped(ctx, name, bytes) {
+                DroppedKind::Image => images += 1,
+                DroppedKind::Sheet => {
                     text_sheets += 1;
-                } else {
-                    skipped += 1;
+                    detailed_status = Some(self.status.clone());
                 }
-                continue;
-            }
-            // Everything else is tried as an image attachment. That needs
-            // an existing sheet to insert the reference into.
-            if self.sheets.is_empty() {
-                self.status = "Add a sheet before attaching images".to_string();
-                skipped += 1;
-                continue;
-            }
-            let stem = std::path::Path::new(&name)
-                .file_stem()
-                .map(|n| n.to_string_lossy().to_string())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "image".to_string());
-            if self.attach_one_image(ctx, &bytes, &stem) {
-                images += 1;
-            } else {
-                skipped += 1;
+                DroppedKind::Archive => {
+                    archives += 1;
+                    detailed_status = Some(self.status.clone());
+                }
+                DroppedKind::Skipped => skipped += 1,
             }
         }
+
         let mut parts: Vec<String> = Vec::new();
         if images > 0 {
             parts.push(format!(
@@ -14440,7 +14448,7 @@ blockquote {
             return;
         }
         if let (1, true) = (archives, images == 0 && text_sheets == 0 && skipped == 0) {
-            if let Some(message) = last_archive_status {
+            if let Some(message) = detailed_status {
                 self.status = message;
                 self.save_library();
                 return;
@@ -14449,7 +14457,7 @@ blockquote {
         // One manuscript on its own keeps the importer's detailed status
         // (which names anything left out); "imported 1 sheet" would hide it.
         if images == 0 && archives == 0 && text_sheets == 1 && skipped == 0 {
-            if let Some(message) = last_import_status {
+            if let Some(message) = detailed_status {
                 self.status = message;
                 self.save_library();
                 return;
@@ -14457,6 +14465,51 @@ blockquote {
         }
         self.status = format!("Dropped: {}", parts.join(", "));
         self.save_library();
+    }
+
+    /// Import one dropped file, whatever it turns out to be; the caller keeps
+    /// the counts and the summary. Sets `status` to the detailed message.
+    fn import_dropped(&mut self, ctx: &egui::Context, name: &str, bytes: &[u8]) -> DroppedKind {
+        let ext = std::path::Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "zip" {
+            return match self.import_project_archive_bytes(bytes) {
+                Ok(message) => {
+                    self.status = message;
+                    DroppedKind::Archive
+                }
+                Err(e) => {
+                    self.status = format!("Archive import failed: {e}");
+                    DroppedKind::Skipped
+                }
+            };
+        }
+        if let Some(format) = import::sniff(name, bytes) {
+            return if self.import_manuscript(name, bytes, format) {
+                DroppedKind::Sheet
+            } else {
+                DroppedKind::Skipped
+            };
+        }
+        // Everything else is tried as an image attachment, which needs a sheet
+        // to insert the reference into.
+        if self.sheets.is_empty() {
+            self.status = "Add a sheet before attaching images".to_string();
+            return DroppedKind::Skipped;
+        }
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "image".to_string());
+        if self.attach_one_image(ctx, bytes, &stem) {
+            DroppedKind::Image
+        } else {
+            DroppedKind::Skipped
+        }
     }
 
     /// The section an import lands in: the selected group's, else the
@@ -32554,9 +32607,8 @@ impl eframe::App for WritingApp {
         self.show_preview_window(ctx);
         self.show_present_windows(ctx);
         self.show_confirm_delete(ctx);
-        // Window-wide drop hint, painted above everything else. The browser
-        // build cannot read a dropped file, so it shows no hint at all.
-        if !cfg!(target_arch = "wasm32") && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        // Window-wide drop hint, painted above everything else.
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let theme = self.theme;
             egui::Area::new(egui::Id::new("drop overlay"))
                 .order(egui::Order::Foreground)
@@ -40149,6 +40201,18 @@ mod tests {
 
     /// Right-click a group row, pick Rename, type a name, press Enter:
     /// the group is renamed in place.
+    #[test]
+    fn dropped_markdown_imports_as_a_sheet() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        let before = app.sheets.len();
+        egui::__run_test_ctx(|ctx| {
+            let kind = app.import_dropped(ctx, "note.md", b"# Hello\n\nBody text.");
+            assert_eq!(kind, super::DroppedKind::Sheet, "markdown becomes a sheet");
+        });
+        assert_eq!(app.sheets.len(), before + 1);
+    }
+
     #[test]
     fn sidebar_swipe_toggles_once_despite_momentum() {
         let _storage = isolate_storage();
