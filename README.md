@@ -1,11 +1,11 @@
 # Ariadne
 
-A pure-Rust, cross-platform desktop writing workspace — library and sheets
-sidebar, Markdown editing with live word/character counts, and styled export
-to Markdown, HTML, PDF, Word (.docx), Rich Text (.rtf), and ePub.
+A pure-Rust, cross-platform writing workspace: library, sheets, Markdown editor,
+and styled export to Markdown, HTML, PDF, Word (.docx), Rich Text (.rtf) and
+ePub. No web view, no Electron, no account.
 
-Built with [egui](https://github.com/emilk/egui) (`eframe`). No web views,
-no runtime beyond the OS GUI layer.
+Built with [egui](https://github.com/emilk/egui) (`eframe`), so there is no
+runtime beyond the OS GUI layer.
 
 ![Ariadne library, sheets, and editor](app/assets/screenshots/hero.png)
 
