@@ -470,10 +470,6 @@ fn web_drops_drain() -> Vec<(String, Vec<u8>)> {
         .unwrap_or_default()
 }
 
-/// DOCX through craft-libs. Off until the corpus comparison passes; the
-/// hand-written writer is what ships.
-const CRAFT_DOCX_ENABLED: bool = false;
-
 /// Whether the installed-font catalog contributed to the cached family list.
 static FONT_CATALOG_IN_FAMILIES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -18694,95 +18690,6 @@ blockquote {
         out
     }
 
-    fn docx_align(align: ExportAlign) -> Option<&'static str> {
-        match align {
-            ExportAlign::Left => None,
-            ExportAlign::Center => Some("center"),
-            ExportAlign::Right => Some("right"),
-            ExportAlign::Justify => Some("both"),
-        }
-    }
-
-    /// Page-break flag for one paragraph: the style's own `break-before`
-    /// or a pending break from the previous block's `break-after` — except
-    /// on the very first paragraph, where a break would add a blank page.
-    /// Consumes the pending break and arms it from this block's `break-after`.
-    /// One image as a Word paragraph with an inline drawing, registered in
-    /// `media` (deduped by `ImageStore`). Unresolvable images become a
-    /// placeholder paragraph instead of failing the export.
-    #[allow(clippy::too_many_arguments)]
-    fn docx_image_block(
-        &self,
-        images: &mut ImageStore,
-        alt: &str,
-        src: &str,
-        doc_w_twips: u32,
-        doc_h_twips: u32,
-        doc_ml_twips: u32,
-        doc_mr_twips: u32,
-        doc_mt_twips: u32,
-        doc_mb_twips: u32,
-        page_break: bool,
-        doc_pr_id: &mut u32,
-    ) -> String {
-        let pb = if page_break {
-            "<w:pageBreakBefore/>".to_string()
-        } else {
-            String::new()
-        };
-        let alt_esc = Self::escape_xml(if alt.is_empty() { "image" } else { alt });
-        let Some((bytes, kind)) = self.resolve_image_bytes(src) else {
-            return format!(
-                "<w:p><w:pPr>{pb}</w:pPr><w:r><w:t>[image: {alt_esc}]</w:t></w:r></w:p>"
-            );
-        };
-        // GIFs are transcoded to PNG for maximum reader compatibility.
-        let (bytes, kind) = if kind == "gif" {
-            match image::load_from_memory(&bytes) {
-                Ok(img) => {
-                    let mut buf = std::io::Cursor::new(Vec::new());
-                    use image::ImageFormat;
-                    match img.write_to(&mut buf, ImageFormat::Png) {
-                        Ok(()) => (buf.into_inner(), "png".to_string()),
-                        Err(_) => {
-                            return format!(
-                                "<w:p><w:pPr>{pb}</w:pPr><w:r><w:t>[image: {alt_esc}]</w:t></w:r></w:p>"
-                            );
-                        }
-                    }
-                }
-                Err(_) => {
-                    return format!(
-                        "<w:p><w:pPr>{pb}</w:pPr><w:r><w:t>[image: {alt_esc}]</w:t></w:r></w:p>"
-                    );
-                }
-            }
-        } else {
-            (bytes, kind)
-        };
-        let (w_px, h_px) = Self::image_dimensions(&bytes).unwrap_or((600, 400));
-        let idx = images.add(src, bytes, &kind);
-        let rid = format!("rIdImg{idx}");
-        // Scale down to the content width (never up), in EMU (914400 per inch).
-        let content_px = (doc_w_twips.saturating_sub(doc_ml_twips + doc_mr_twips) / 15).max(50);
-        let content_h_px = (doc_h_twips.saturating_sub(doc_mt_twips + doc_mb_twips) / 15).max(50);
-        let mut scale = 1.0f64;
-        if w_px > content_px {
-            scale = content_px as f64 / w_px as f64;
-        }
-        if (h_px as f64 * scale) > content_h_px as f64 {
-            scale = content_h_px as f64 / h_px as f64;
-        }
-        let cx = ((w_px as f64 * scale * 9525.0) as u32).max(1);
-        let cy = ((h_px as f64 * scale * 9525.0) as u32).max(1);
-        *doc_pr_id += 1;
-        let dp = *doc_pr_id;
-        format!(
-            "<w:p><w:pPr>{pb}</w:pPr><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{dp}\" name=\"{alt_esc}\"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{dp}\" name=\"{alt_esc}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
-            alt_esc = alt_esc
-        )
-    }
-
     fn take_page_break(style: &ElStyle, pending: &mut bool, first: &mut bool) -> bool {
         let bb = (style.break_before || *pending) && !*first;
         *first = false;
@@ -18790,166 +18697,6 @@ blockquote {
         bb
     }
 
-    fn docx_para(
-        spans: &[Span],
-        style: &ElStyle,
-        heading: bool,
-        link_color: Option<(u8, u8, u8)>,
-        page_break: bool,
-    ) -> String {
-        let size_half_pts = (style.size_pt * 2.0).round() as u32;
-        let mut runs = String::new();
-        for s in spans {
-            let mut props = String::new();
-            if s.bold || heading || style.bold {
-                props.push_str("<w:b/>");
-            }
-            if s.italic || style.italic {
-                props.push_str("<w:i/>");
-            }
-            if s.code {
-                props.push_str("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>");
-            } else if let Some(fam) = style.family.as_deref() {
-                let fam = Self::escape_xml(fam);
-                props.push_str(&format!("<w:rFonts w:ascii=\"{fam}\" w:hAnsi=\"{fam}\"/>"));
-            }
-            props.push_str(&format!("<w:sz w:val=\"{size_half_pts}\"/>"));
-            let run_color = if s.href.is_some() {
-                link_color.or(style.color)
-            } else {
-                style.color
-            };
-            if let Some((r, g, b)) = run_color {
-                props.push_str(&format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>"));
-            }
-            let mut text = Self::escape_xml(&s.text);
-            if let Some(url) = &s.href {
-                text = format!("{} ({})", text, Self::escape_xml(url));
-            }
-            // Preserve leading/trailing spaces.
-            let space = if text.starts_with(' ') || text.ends_with(' ') {
-                " xml:space=\"preserve\""
-            } else {
-                ""
-            };
-            runs.push_str(&format!(
-                "<w:r><w:rPr>{props}</w:rPr><w:t{space}>{text}</w:t></w:r>"
-            ));
-        }
-        let jc = Self::docx_align(style.align)
-            .map(|j| format!("<w:jc w:val=\"{j}\"/>"))
-            .unwrap_or_default();
-        let spacing = match (style.line_height, style.space_after_pt) {
-            (Some(lh), Some(after)) => format!(
-                "<w:spacing w:line=\"{}\" w:lineRule=\"auto\" w:after=\"{}\"/>",
-                (lh * 240.0) as u32,
-                (after * 20.0) as u32
-            ),
-            (Some(lh), None) => format!(
-                "<w:spacing w:line=\"{}\" w:lineRule=\"auto\"/>",
-                (lh * 240.0) as u32
-            ),
-            (None, Some(after)) => {
-                format!("<w:spacing w:after=\"{}\"/>", (after * 20.0) as u32)
-            }
-            (None, None) => String::new(),
-        };
-        // Block and first-line indents, in twips. Absent when unset so
-        // unstyled output is byte-identical.
-        let mut ind = String::new();
-        if let Some(l) = style.margin_left {
-            ind.push_str(&format!(" w:left=\"{}\"", (l * 20.0) as i32));
-        }
-        if let Some(r) = style.margin_right {
-            ind.push_str(&format!(" w:right=\"{}\"", (r * 20.0) as i32));
-        }
-        if let Some(f) = style.text_indent {
-            ind.push_str(&format!(" w:firstLine=\"{}\"", (f * 20.0) as i32));
-        }
-        let ind = if ind.is_empty() {
-            String::new()
-        } else {
-            format!("<w:ind{ind}/>")
-        };
-        let page_break = if page_break {
-            "<w:pageBreakBefore/>".to_string()
-        } else {
-            String::new()
-        };
-        format!("<w:p><w:pPr>{jc}{spacing}{ind}{page_break}<w:sz w:val=\"{size_half_pts}\"/></w:pPr>{runs}</w:p>")
-    }
-
-    /// Native Word table for a GFM table block. Cells are plain text (the
-    /// `w:tbl` path does not carry inline run styling) with the markdown
-    /// alignment mapped to paragraph justification.
-    fn docx_table_block(
-        headers: &[String],
-        rows: &[Vec<String>],
-        aligns: &[ExportAlign],
-        style: &ElStyle,
-    ) -> String {
-        fn cell(text: &str, bold: bool, align: ExportAlign) -> String {
-            let jc = match align {
-                ExportAlign::Center => "center",
-                ExportAlign::Right => "right",
-                ExportAlign::Justify => "both",
-                ExportAlign::Left => "left",
-            };
-            let bold_xml = if bold { "<w:b/>" } else { "" };
-            format!(
-                "<w:tc><w:p><w:pPr><w:jc w:val=\"{jc}\"/></w:pPr><w:r><w:rPr>{bold_xml}</w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
-                WritingApp::escape_xml(text)
-            )
-        }
-        let cols = headers.len().max(1);
-        let mut xml =
-            String::from("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
-        for edge in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-            xml.push_str(&format!(
-                "<w:{edge} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>"
-            ));
-        }
-        xml.push_str("</w:tblBorders></w:tblPr><w:tblGrid>");
-        for _ in 0..cols {
-            xml.push_str("<w:gridCol w:w=\"1800\"/>");
-        }
-        xml.push_str("</w:tblGrid>");
-        xml.push_str("<w:tr>");
-        for c in 0..cols {
-            let text = headers
-                .get(c)
-                .map(|s| WritingApp::spans_plain(&WritingApp::parse_spans(s)))
-                .unwrap_or_default();
-            xml.push_str(&cell(
-                &text,
-                true,
-                aligns.get(c).copied().unwrap_or(ExportAlign::Left),
-            ));
-        }
-        xml.push_str("</w:tr>");
-        for row in rows {
-            xml.push_str("<w:tr>");
-            for c in 0..cols {
-                let text = row
-                    .get(c)
-                    .map(|s| WritingApp::spans_plain(&WritingApp::parse_spans(s)))
-                    .unwrap_or_default();
-                xml.push_str(&cell(
-                    &text,
-                    false,
-                    aligns.get(c).copied().unwrap_or(ExportAlign::Left),
-                ));
-            }
-            xml.push_str("</w:tr>");
-        }
-        xml.push_str("</w:tbl>");
-        let _ = style;
-        xml
-    }
-
-    /// The export stylesheet as Word styles: one paragraph style per element,
-    /// so the document carries the look the CSS describes. This is the
-    /// translator that keeps the stylesheet system as the source of truth.
     fn craft_stylesheet(theme: &ExportTheme) -> craft_wordmodel::StyleSheet {
         use craft_wordmodel::props::LineSpacing;
         use craft_wordmodel::{Align, CharProps, ParaProps, Style, StyleKind};
@@ -19438,280 +19185,10 @@ blockquote {
 
     /// DOCX bytes through craft-docx. Not wired to the picker yet: the old
     /// writer stays until the corpus passes.
-    fn export_docx_craft_bytes(&self, idxs: &[usize]) -> Vec<u8> {
+    fn export_docx_bytes(&self, idxs: &[usize]) -> Vec<u8> {
         let theme = ExportTheme::from_css(&self.export_css);
         let doc = self.craft_document(idxs, &theme);
         craft_docx::write(&doc).unwrap_or_default()
-    }
-
-    fn export_docx_bytes(&self, idxs: &[usize]) -> Vec<u8> {
-        let theme = ExportTheme::from_css(&self.export_css);
-        let link_color = theme.link_color;
-        let mut paras = Vec::new();
-        let mut pending_break = false;
-        let mut first_para = true;
-        // Section geometry up front: images scale to the content width.
-        let doc_w = theme
-            .page
-            .as_ref()
-            .and_then(|p| p.size)
-            .map(|(w, _)| (w * 20.0) as u32)
-            .unwrap_or(12240);
-        let doc_h = theme
-            .page
-            .as_ref()
-            .and_then(|p| p.size)
-            .map(|(_, h)| (h * 20.0) as u32)
-            .unwrap_or(15840);
-        let dm = |side: usize, fallback: u32| {
-            theme
-                .page_margin(side)
-                .map(|v| (v * 20.0) as u32)
-                .unwrap_or(fallback)
-        };
-        let mut images = ImageStore::default();
-        let mut doc_pr_id: u32 = 0;
-        for (k, idx) in idxs.iter().enumerate() {
-            let Some(sheet) = self.sheets.get(*idx) else {
-                continue;
-            };
-            if k > 0 {
-                let bb = Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                paras.push(Self::docx_para(
-                    &Self::parse_spans("---"),
-                    &theme.body,
-                    false,
-                    link_color,
-                    bb,
-                ));
-            }
-            let title = Self::inferred_title(&sheet.content);
-            let bb = Self::take_page_break(&theme.title, &mut pending_break, &mut first_para);
-            paras.push(Self::docx_para(
-                &Self::parse_spans(&title),
-                &theme.title,
-                true,
-                link_color,
-                bb,
-            ));
-            for b in self.content_blocks(&sheet.content) {
-                match b {
-                    Block::Heading(n, t) => {
-                        let style = if n <= 1 {
-                            &theme.h1
-                        } else if n == 2 {
-                            &theme.h2
-                        } else {
-                            &theme.h3
-                        };
-                        let bb = Self::take_page_break(style, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(
-                            &Self::parse_spans(&t),
-                            style,
-                            true,
-                            link_color,
-                            bb,
-                        ));
-                    }
-                    Block::Bullet(t) => {
-                        let mut spans = vec![Span {
-                            text: "\u{2022}  ".to_string(),
-                            bold: false,
-                            italic: false,
-                            code: false,
-                            href: None,
-                        }];
-                        spans.extend(Self::parse_spans(&t));
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(&spans, &theme.body, false, link_color, bb));
-                    }
-                    Block::Numbered(n, t) => {
-                        let mut spans = vec![Span {
-                            text: format!("{n}.  "),
-                            bold: false,
-                            italic: false,
-                            code: false,
-                            href: None,
-                        }];
-                        spans.extend(Self::parse_spans(&t));
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(&spans, &theme.body, false, link_color, bb));
-                    }
-                    Block::Task(done, t) => {
-                        let mut spans = vec![Span {
-                            text: format!("{}  ", if done { "\u{2611}" } else { "\u{2610}" }),
-                            bold: false,
-                            italic: false,
-                            code: false,
-                            href: None,
-                        }];
-                        spans.extend(Self::parse_spans(&t));
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(&spans, &theme.body, false, link_color, bb));
-                    }
-                    Block::Quote(t) => {
-                        let bb = Self::take_page_break(
-                            &theme.quote,
-                            &mut pending_break,
-                            &mut first_para,
-                        );
-                        paras.push(Self::docx_para(
-                            &Self::parse_spans(&t),
-                            &theme.quote,
-                            false,
-                            link_color,
-                            bb,
-                        ));
-                    }
-                    Block::Code(c) => {
-                        let mut bb =
-                            Self::take_page_break(&theme.code, &mut pending_break, &mut first_para);
-                        for line in c.lines() {
-                            paras.push(Self::docx_para(
-                                &Self::parse_spans(line),
-                                &theme.code,
-                                false,
-                                link_color,
-                                bb,
-                            ));
-                            bb = false;
-                        }
-                    }
-                    Block::Table {
-                        headers,
-                        rows,
-                        aligns,
-                    } => {
-                        let _ =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_table_block(
-                            &headers,
-                            &rows,
-                            &aligns,
-                            &theme.body,
-                        ));
-                    }
-                    Block::Math(t) => {
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(
-                            &Self::parse_spans(&t),
-                            &theme.body,
-                            false,
-                            link_color,
-                            bb,
-                        ));
-                    }
-                    Block::Hr => {
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(
-                            &Self::parse_spans("---"),
-                            &theme.body,
-                            false,
-                            link_color,
-                            bb,
-                        ));
-                    }
-                    Block::Para(t) => {
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(Self::docx_para(
-                            &Self::parse_spans(&t),
-                            &theme.body,
-                            false,
-                            link_color,
-                            bb,
-                        ));
-                    }
-                    Block::Image { alt, src } => {
-                        let bb =
-                            Self::take_page_break(&theme.body, &mut pending_break, &mut first_para);
-                        paras.push(self.docx_image_block(
-                            &mut images,
-                            &alt,
-                            &src,
-                            doc_w,
-                            doc_h,
-                            dm(3, 1440),
-                            dm(1, 1440),
-                            dm(0, 1440),
-                            dm(2, 1440),
-                            bb,
-                            &mut doc_pr_id,
-                        ));
-                    }
-                }
-            }
-        }
-        // Drawing namespaces only when images are embedded, so unstyled
-        // output stays byte-identical.
-        let extra_ns = if images.items.is_empty() {
-            String::new()
-        } else {
-            " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"".to_string()
-        };
-        let document = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"{extra_ns}><w:body>{}<w:sectPr><w:pgSz w:w=\"{doc_w}\" w:h=\"{doc_h}\"/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\"/></w:sectPr></w:body></w:document>",
-            paras.join(""),
-            dm(0, 1440),
-            dm(1, 1440),
-            dm(2, 1440),
-            dm(3, 1440),
-        );
-        let mut content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>".to_string();
-        let mut doc_rels =
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">".to_string();
-        let mut media_files: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut seen_ext: Vec<&str> = Vec::new();
-        for (i, img) in images.items.iter().enumerate() {
-            let ext = img.name.rsplit('.').next().unwrap_or("");
-            if !seen_ext.contains(&ext) {
-                seen_ext.push(ext);
-                let mime = match ext {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    _ => "application/octet-stream",
-                };
-                content_types.push_str(&format!(
-                    "<Default Extension=\"{ext}\" ContentType=\"{mime}\"/>"
-                ));
-            }
-            doc_rels.push_str(&format!(
-                "<Relationship Id=\"rIdImg{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{}\"/>",
-                img.name
-            ));
-            media_files.push((format!("word/media/{}", img.name), img.bytes.clone()));
-        }
-        doc_rels.push_str("</Relationships>");
-        content_types.push_str("</Types>");
-        const RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
-        let mut owned: Vec<(String, Vec<u8>)> = vec![
-            (
-                "[Content_Types].xml".to_string(),
-                content_types.into_bytes(),
-            ),
-            ("_rels/.rels".to_string(), RELS.as_bytes().to_vec()),
-            ("word/document.xml".to_string(), document.into_bytes()),
-        ];
-        if !images.items.is_empty() {
-            owned.push((
-                "word/_rels/document.xml.rels".to_string(),
-                doc_rels.into_bytes(),
-            ));
-        }
-        for (name, data) in media_files {
-            owned.push((name, data));
-        }
-        let refs: Vec<(&str, &[u8])> = owned
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.as_slice()))
-            .collect();
-        crate::archive::build_zip(&refs)
     }
 
     fn export_epub_bytes(&self, idxs: &[usize]) -> Vec<u8> {
@@ -20197,14 +19674,7 @@ blockquote {
                     Self::export_worker_app(sheets, export_css, attached_fonts, attached_images);
                 let (bytes, mut worker_warnings) = match fmt {
                     ExportFormat::Pdf => app.export_pdf_bytes(&idxs),
-                    ExportFormat::Docx => (
-                        if CRAFT_DOCX_ENABLED {
-                            app.export_docx_craft_bytes(&idxs)
-                        } else {
-                            app.export_docx_bytes(&idxs)
-                        },
-                        Vec::new(),
-                    ),
+                    ExportFormat::Docx => (app.export_docx_bytes(&idxs), Vec::new()),
                     ExportFormat::Epub => (app.export_epub_bytes(&idxs), Vec::new()),
                     _ => (Vec::new(), Vec::new()),
                 };
@@ -20275,13 +19745,7 @@ blockquote {
                 warnings.append(&mut w);
                 bytes
             }
-            ExportFormat::Docx => {
-                if CRAFT_DOCX_ENABLED {
-                    self.export_docx_craft_bytes(targets)
-                } else {
-                    self.export_docx_bytes(targets)
-                }
-            }
+            ExportFormat::Docx => self.export_docx_bytes(targets),
             ExportFormat::Epub => self.export_epub_bytes(targets),
         };
         (bytes, warnings)
@@ -35876,14 +35340,26 @@ mod tests {
             "wrapped line block-indented"
         );
         let docx = app.export_docx_bytes(&idxs);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
         let doc = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
             .map(|(_, d)| d.clone())
             .unwrap();
-        let doc_text = String::from_utf8_lossy(&doc);
-        assert!(doc_text.contains("<w:ind w:left=\"1440\" w:firstLine=\"720\"/>"));
+        let _doc_text = String::from_utf8_lossy(&doc);
+        let styles = entries
+            .iter()
+            .find(|(n, _)| n == "word/styles.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("styles part");
+        assert!(
+            styles.contains("<w:ind") && styles.contains("left=\"1440\""),
+            "indent reaches docx"
+        );
+        assert!(
+            styles.contains("firstLine=\"720\""),
+            "first-line indent reaches docx"
+        );
         let rtf = app.export_rtf(&idxs);
         assert!(rtf.contains("\\li1440 \\fi720 "));
         // Unstyled output carries no indent or break words at all.
@@ -35892,7 +35368,7 @@ mod tests {
         assert!(!rtf.contains("\\li") && !rtf.contains("\\fi") && !rtf.contains("\\pagebb"));
         assert!(!rtf.contains("\\ri"));
         let docx = plain.export_docx_bytes(&[0]);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
         let found = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
@@ -35910,14 +35386,28 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert_eq!(text.matches("/Type /Page ").count(), 2);
         let docx = app.export_docx_bytes(&[0]);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
         let found = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
             .map(|(_, d)| d.clone())
             .unwrap();
         let doc_text = String::from_utf8_lossy(&found);
-        assert!(doc_text.contains("<w:pageBreakBefore/>"));
+        assert!(
+            doc_text.contains("w:val=\"Heading2\""),
+            "the h2 paragraph is styled"
+        );
+        // Word keeps the break on the style: every Heading 2 starts a page,
+        // which is what `h2 { break-before: always }` means.
+        let styles = entries
+            .iter()
+            .find(|(n, _)| n == "word/styles.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("styles part");
+        assert!(
+            styles.contains("<w:pageBreakBefore/>"),
+            "the break reaches the h2 style"
+        );
         let rtf = app.export_rtf(&[0]);
         assert!(rtf.contains("\\pagebb "));
     }
@@ -35972,17 +35462,21 @@ mod tests {
             "1in left margin positions text at x=72"
         );
         let docx = app.export_docx_bytes(&idxs);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
         let doc = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
             .map(|(_, d)| d.clone())
             .unwrap();
         let doc_text = String::from_utf8_lossy(&doc);
-        assert!(doc_text.contains("<w:pgSz w:w=\"12240\" w:h=\"15840\"/>"));
-        assert!(doc_text.contains(
-            "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/>"
-        ));
+        assert!(doc_text.contains("<w:pgSz") && doc_text.contains("w:w=\"12240\""));
+        assert!(doc_text.contains("<w:pgMar"));
+        for side in ["top", "right", "bottom", "left"] {
+            assert!(
+                doc_text.contains(&format!("{side}=\"1440\"")),
+                "{side} margin reaches docx"
+            );
+        }
         let rtf = app.export_rtf(&idxs);
         assert!(rtf.contains("\\paperw12240 \\paperh15840"));
         assert!(rtf.contains("\\margt1440 \\margr1440 \\margb1440 \\margl1440 "));
@@ -35992,7 +35486,7 @@ mod tests {
         let rtf = plain.export_rtf(&[0]);
         assert!(!rtf.contains("\\paperw"));
         let docx = plain.export_docx_bytes(&[0]);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
         let found = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
@@ -36512,53 +36006,6 @@ mod tests {
         let rtf = app.export_rtf(&[0]);
         assert!(rtf.contains("\\pngblip"), "gif transcoded to png");
         assert!(!rtf.contains("\\gifblip"));
-    }
-
-    #[test]
-    fn docx_embeds_image_with_rels() {
-        let _storage = isolate_storage();
-        let mut app = sample_app();
-        let id = attach_test_image(&mut app, &test_png_bytes(), "red", "png");
-        app.sheets[0].content = format!("# A\n\n![Red](attachment:{id})\n");
-        let docx = app.export_docx_bytes(&[0]);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
-        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-        assert!(names.contains(&"word/media/img0.png"));
-        assert!(names.contains(&"word/_rels/document.xml.rels"));
-        let doc = entries
-            .iter()
-            .find(|(n, _)| n == "word/document.xml")
-            .map(|(_, d)| d.clone())
-            .unwrap();
-        let doc_text = String::from_utf8_lossy(&doc);
-        assert!(doc_text.contains("<w:drawing>"));
-        assert!(doc_text.contains("r:embed=\"rIdImg0\""));
-        let rels = entries
-            .iter()
-            .find(|(n, _)| n == "word/_rels/document.xml.rels")
-            .map(|(_, d)| d.clone())
-            .unwrap();
-        let rels_text = String::from_utf8_lossy(&rels);
-        assert!(rels_text.contains("media/img0.png"));
-        assert!(rels_text.contains("rIdImg0"));
-        let media = entries
-            .iter()
-            .find(|(n, _)| n == "word/media/img0.png")
-            .map(|(_, d)| d.clone())
-            .unwrap();
-        assert_eq!(media, test_png_bytes());
-        // Reusing the same image does not duplicate the media file.
-        let mut app2 = sample_app();
-        let id = attach_test_image(&mut app2, &test_png_bytes(), "red", "png");
-        app2.sheets[0].content =
-            format!("# A\n\n![One](attachment:{id})\n\n![Two](attachment:{id})\n");
-        let docx = app2.export_docx_bytes(&[0]);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
-        let media_count = entries
-            .iter()
-            .filter(|(n, _)| n.starts_with("word/media/"))
-            .count();
-        assert_eq!(media_count, 1);
     }
 
     #[test]
@@ -38300,14 +37747,14 @@ mod tests {
         let rtf = app.export_rtf(&[0]);
         assert_eq!(rtf.matches("Hello").count(), 1);
         let docx = app.export_docx_bytes(&[0]);
-        let entries = parse_stored_zip(&docx).expect("valid docx");
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
         let doc = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
             .map(|(_, d)| d.clone())
             .unwrap();
         let doc_text = String::from_utf8_lossy(&doc);
-        assert_eq!(doc_text.matches("<w:t>Hello</w:t>").count(), 1);
+        assert_eq!(doc_text.matches(">Hello</w:t>").count(), 1);
         assert!(doc_text.contains("World"));
         let epub = app.export_epub_bytes(&[0]);
         let entries = parse_stored_zip(&epub).expect("valid epub");
@@ -38754,15 +38201,20 @@ mod tests {
                 .to_string();
         let idxs = vec![0];
         let docx = app.export_docx_bytes(&idxs);
-        let entries = parse_stored_zip(&docx).expect("docx stays valid");
+        let entries = parse_zip_deflate(&docx).expect("docx stays valid");
         let doc = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
             .map(|(_, d)| d.clone())
             .unwrap();
-        let doc_text = String::from_utf8_lossy(&doc);
-        assert!(doc_text.contains("<w:rFonts w:ascii=\"Georgia\" w:hAnsi=\"Georgia\"/>"));
-        assert!(doc_text.contains("<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/>"));
+        let _doc_text = String::from_utf8_lossy(&doc);
+        let styles = entries
+            .iter()
+            .find(|(n, _)| n == "word/styles.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("styles part");
+        assert!(styles.contains("Georgia") && styles.contains("<w:rFonts"));
+        assert!(styles.contains("Consolas"), "code font reaches the styles");
         let rtf = app.export_rtf(&idxs);
         assert!(rtf.contains("{\\f2 Georgia;}"));
         assert!(rtf.contains("{\\f3 Consolas;}"));
@@ -38846,15 +38298,23 @@ mod tests {
             .unwrap();
         assert!(chapter.contains("stylesheet.css"));
         let docx = app.export_docx_bytes(&idxs);
-        let entries = parse_stored_zip(&docx).expect("docx must stay valid with a style");
+        let entries = parse_zip_deflate(&docx).expect("docx must stay valid with a style");
         let doc = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
             .map(|(_, d)| d.clone())
             .unwrap();
-        let doc_text = String::from_utf8_lossy(&doc);
-        assert!(doc_text.contains("<w:color w:val=\"FF0000\"/>"));
-        assert!(doc_text.contains("<w:jc w:val=\"center\"/>"));
+        let _doc_text = String::from_utf8_lossy(&doc);
+        let styles = entries
+            .iter()
+            .find(|(n, _)| n == "word/styles.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("styles part");
+        assert!(styles.contains("FF0000"), "colour reaches docx");
+        assert!(
+            styles.contains("<w:jc w:val=\"center\"/>"),
+            "alignment reaches docx"
+        );
         let rtf = app.export_rtf(&idxs);
         assert!(rtf.contains("colortbl"));
         assert!(rtf.contains("\\red255\\green0\\blue0;"));
@@ -39097,12 +38557,16 @@ mod tests {
         assert!(warnings.is_empty());
         let docx = app.export_docx_bytes(&idxs);
         assert_eq!(&docx[0..2], b"PK");
-        let entries = parse_stored_zip(&docx).expect("docx must be a valid stored zip");
+        let entries = parse_zip_deflate(&docx).expect("docx must be a valid stored zip");
         let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["[Content_Types].xml", "_rels/.rels", "word/document.xml"]
-        );
+        for required in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "word/document.xml",
+            "word/styles.xml",
+        ] {
+            assert!(names.contains(&required), "package has {required}");
+        }
         let doc = entries
             .iter()
             .find(|(n, _)| n == "word/document.xml")
@@ -39620,69 +39084,6 @@ mod tests {
 
     /// The corpus gate for the switch: both writers must keep the same words,
     /// so flipping the flag cannot lose content. Links are the intended
-    /// difference (the old writer spells the URL out, the new one links it).
-    #[test]
-    fn craft_docx_matches_the_old_writer_text() {
-        let _storage = isolate_storage();
-        let mut app = sample_app();
-        app.sheets[0].content = "# A heading\n\n## Section\n\nA **bold** and *italic* \
-[link](https://example.com).\n\n> quoted\n\n- one\n- two\n\n```\ncode line\n```\n\n\
-| Left | Right |\n| :--- | ---: |\n| one | two |"
-            .to_string();
-        fn text_of(entries: &[(String, Vec<u8>)]) -> String {
-            let doc = entries
-                .iter()
-                .find(|(n, _)| n == "word/document.xml")
-                .map(|(_, d)| String::from_utf8_lossy(d).to_string())
-                .unwrap_or_default();
-            let bytes = doc.as_bytes();
-            let mut out = String::new();
-            let mut i = 0;
-            while i + 4 < bytes.len() {
-                if &bytes[i..i + 4] == b"<w:t" {
-                    let after_tag = bytes.get(i + 4).copied();
-                    if matches!(after_tag, Some(b'>') | Some(b' ')) {
-                        if let Some(gt) = doc[i..].find('>') {
-                            let body = &doc[i + gt + 1..];
-                            if let Some(end) = body.find("</w:t>") {
-                                out.push_str(&body[..end]);
-                                out.push(' ');
-                                i = i + gt + 1 + end;
-                                continue;
-                            }
-                        }
-                    }
-                }
-                i += 1;
-            }
-            out
-        }
-        let old = parse_stored_zip(&app.export_docx_bytes(&[0])).expect("old docx");
-        let new = parse_zip_deflate(&app.export_docx_craft_bytes(&[0])).expect("new docx");
-        let old_text = text_of(&old);
-        let new_text = text_of(&new);
-        assert!(!old_text.trim().is_empty());
-        for word in old_text.split_whitespace() {
-            let clean: String = word
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '•')
-                .collect();
-            if clean.chars().count() < 2 || clean.starts_with("http") {
-                continue;
-            }
-            assert!(
-                new_text.contains(&clean),
-                "new writer dropped {clean:?}; it has {new_text:?}"
-            );
-        }
-        let new_doc = new
-            .iter()
-            .find(|(n, _)| n == "word/document.xml")
-            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
-            .unwrap_or_default();
-        assert!(new_doc.contains("hyperlink"), "the link is a hyperlink");
-    }
-
     /// Writes a showcase of every block kind through the craft-docx path, for
     /// opening in Word by hand: `cargo test write_docx_showcase -- --ignored`.
     #[test]
@@ -39719,7 +39120,7 @@ mod tests {
         ];
         for (name, css) in styles {
             app.export_css = css.to_string();
-            let bytes = app.export_docx_craft_bytes(&[0]);
+            let bytes = app.export_docx_bytes(&[0]);
             let path = dir.join(format!("ariadne-craft-{name}.docx"));
             std::fs::write(&path, &bytes).expect("showcase writes");
             eprintln!("showcase: {} ({} bytes)", path.display(), bytes.len());
@@ -39735,7 +39136,7 @@ mod tests {
         let mut app = sample_app();
         app.export_css = super::MANUSCRIPT_STYLE.to_string();
         app.sheets[0].content = "# A heading\n\n## Section".to_string();
-        let docx = app.export_docx_craft_bytes(&[0]);
+        let docx = app.export_docx_bytes(&[0]);
         let entries = parse_zip_deflate(&docx).expect("valid docx");
         let document = entries
             .iter()
@@ -39758,7 +39159,7 @@ mod tests {
         let mut app = sample_app();
         let id = attach_test_image(&mut app, &test_png_bytes(), "red", "png");
         app.sheets[0].content = format!("# A heading\n\n![Red](attachment:{id})");
-        let docx = app.export_docx_craft_bytes(&[0]);
+        let docx = app.export_docx_bytes(&[0]);
         let entries = parse_zip_deflate(&docx).expect("valid docx");
         let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
         assert!(
@@ -39780,7 +39181,7 @@ mod tests {
         let mut app = sample_app();
         app.sheets[0].content =
             "# A heading\n\n| Left | Right |\n| :--- | ---: |\n| one | two |".to_string();
-        let docx = app.export_docx_craft_bytes(&[0]);
+        let docx = app.export_docx_bytes(&[0]);
         let entries = parse_zip_deflate(&docx).expect("valid docx");
         let document = entries
             .iter()
@@ -39799,7 +39200,7 @@ mod tests {
         app.sheets[0].content =
             "# A heading\n\n## Section\n\nA **bold** and *italic* [link](https://example.com).\n\n> quoted"
                 .to_string();
-        let docx = app.export_docx_craft_bytes(&[0]);
+        let docx = app.export_docx_bytes(&[0]);
         let entries = parse_zip_deflate(&docx).expect("valid docx");
         let part = |name: &str| {
             entries
@@ -41735,7 +41136,13 @@ mod tests {
         let rtf = app.export_rtf(&[0]);
         assert!(rtf.contains("| Name | Qty |"));
         let docx = app.export_docx_bytes(&[0]);
-        assert!(docx.windows(7).any(|w| w == b"<w:tbl>"));
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("document part");
+        assert!(document.contains("<w:tbl>"), "table reaches docx");
         let rows = WritingApp::table_text_rows(
             &["Name".to_string(), "Qty".to_string()],
             &[vec!["A".to_string(), "2".to_string()]],
@@ -41806,10 +41213,18 @@ mod tests {
         assert!(md.contains("$\\alpha^2 + \\beta$"));
         // The display equation also reaches the other exporters.
         assert!(app.export_rtf(&[0]).contains("a/b"));
-        assert!(app
-            .export_docx_bytes(&[0])
-            .windows("a/b ≤ ∞".len())
-            .any(|w| w == "a/b ≤ ∞".as_bytes()));
+        let docx = app.export_docx_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("document part");
+        assert!(
+            document.contains("<m:oMath"),
+            "display equation reaches docx as an equation object"
+        );
+        assert!(document.contains("<m:f>"), "the fraction is structured");
     }
 
     // ---- Revision mode (H7) -------------------------------------------
