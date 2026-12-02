@@ -39696,13 +39696,24 @@ mod tests {
              | Left | Centre | Right |\n| :--- | :---: | ---: |\n| one | two | three |\n| four | five | six |\n\n\
              ![A red square](attachment:{id})\n"
         );
-        let bytes = app.export_docx_craft_bytes(&[0]);
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        let path = dir.join("ariadne-craft-showcase.docx");
-        std::fs::write(&path, &bytes).expect("showcase writes");
-        eprintln!("showcase: {} ({} bytes)", path.display(), bytes.len());
+        // One file per stylesheet, so the same content can be compared in Word.
+        let styles: [(&str, &str); 5] = [
+            ("builtin", ""),
+            ("manuscript", super::MANUSCRIPT_STYLE),
+            ("paperback", super::PAPERBACK_STYLE),
+            ("professional", PROFESSIONAL_STYLE),
+            ("student", super::STUDENT_STYLE),
+        ];
+        for (name, css) in styles {
+            app.export_css = css.to_string();
+            let bytes = app.export_docx_craft_bytes(&[0]);
+            let path = dir.join(format!("ariadne-craft-{name}.docx"));
+            std::fs::write(&path, &bytes).expect("showcase writes");
+            eprintln!("showcase: {} ({} bytes)", path.display(), bytes.len());
+        }
     }
 
     #[test]
