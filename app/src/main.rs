@@ -1626,6 +1626,15 @@ struct SavedLibrary {
     /// Display name of the loaded style (file name or "Built-in").
     #[serde(default = "default_style_name")]
     export_css_name: String,
+    /// Author written into exported metadata. Empty: no creator.
+    #[serde(default)]
+    export_author: String,
+    /// BCP 47 language tag for exported metadata. Absent: English.
+    #[serde(default = "default_export_language")]
+    export_language: String,
+    /// Attachment id used as the EPUB cover. None: no cover page.
+    #[serde(default)]
+    export_cover: Option<String>,
     /// Whether the style guide sheet has been added, so existing libraries
     /// get it exactly once and deleting it is respected.
     #[serde(default)]
@@ -1904,6 +1913,10 @@ fn format_utc_timestamp(at: SystemTime) -> String {
         (rem % 3600) / 60,
         rem % 60
     )
+}
+
+fn default_export_language() -> String {
+    "en".to_string()
 }
 
 fn default_style_name() -> String {
@@ -2314,6 +2327,11 @@ struct WritingApp {
     export_css: String,
     /// Display name of the loaded style (file name or "Built-in").
     export_css_name: String,
+    /// Author and language written into exported metadata, and an optional
+    /// attachment id used as the EPUB cover.
+    export_author: String,
+    export_language: String,
+    export_cover: Option<String>,
     /// Whether the style guide sheet has been added, so existing libraries
     /// get it exactly once and deleting it is respected.
     style_guide_added: bool,
@@ -4320,6 +4338,9 @@ impl WritingApp {
             nav_forward: Vec::new(),
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             style_guide_version: 15,
             present_demo_added: true,
@@ -4510,6 +4531,9 @@ impl WritingApp {
             app.selected_sheets = saved.selected_sheets;
             app.export_css = saved.export_css;
             app.export_css_name = saved.export_css_name;
+            app.export_author = saved.export_author;
+            app.export_language = saved.export_language;
+            app.export_cover = saved.export_cover;
             app.style_guide_added = saved.style_guide_added;
             app.style_guide_version = saved.style_guide_version;
             app.present_demo_added = saved.present_demo_added;
@@ -9541,6 +9565,9 @@ blockquote {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: String::new(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             style_guide_version: Self::STYLE_GUIDE_VERSION,
             present_demo_added: true,
@@ -9823,6 +9850,9 @@ blockquote {
             selected_sheets: self.selected_sheets.clone(),
             export_css: self.export_css.clone(),
             export_css_name: self.export_css_name.clone(),
+            export_author: self.export_author.clone(),
+            export_language: self.export_language.clone(),
+            export_cover: self.export_cover.clone(),
             style_guide_added: self.style_guide_added,
             style_guide_version: self.style_guide_version,
             present_demo_added: self.present_demo_added,
@@ -10065,6 +10095,9 @@ blockquote {
             selected_sheets: self.selected_sheets.clone(),
             export_css: self.export_css.clone(),
             export_css_name: self.export_css_name.clone(),
+            export_author: self.export_author.clone(),
+            export_language: self.export_language.clone(),
+            export_cover: self.export_cover.clone(),
             style_guide_added: self.style_guide_added,
             style_guide_version: self.style_guide_version,
             present_demo_added: self.present_demo_added,
@@ -10140,6 +10173,9 @@ blockquote {
                     selected_sheets: Vec::new(),
                     export_css: String::new(),
                     export_css_name: "Built-in".to_string(),
+                    export_author: String::new(),
+                    export_language: "en".to_string(),
+                    export_cover: None,
                     style_guide_added: true,
                     style_guide_version: Self::STYLE_GUIDE_VERSION,
                     present_demo_added: true,
@@ -10317,6 +10353,9 @@ blockquote {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: String::new(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             style_guide_version: Self::STYLE_GUIDE_VERSION,
             present_demo_added: true,
@@ -10494,6 +10533,9 @@ blockquote {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             style_guide_version: Self::STYLE_GUIDE_VERSION,
             present_demo_added: true,
@@ -18078,6 +18120,9 @@ blockquote {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: false,
             present_demo_added: false,
             style_guide_version: 0,
@@ -18266,6 +18311,9 @@ blockquote {
         export_css: String,
         attached_fonts: Vec<String>,
         attached_images: Vec<AttachedImage>,
+        export_author: String,
+        export_language: String,
+        export_cover: Option<String>,
     ) -> WritingApp {
         let mut app = Self::worker_app_base();
         if !sheets.is_empty() {
@@ -18277,6 +18325,9 @@ blockquote {
         app.export_css = export_css;
         app.attached_fonts = attached_fonts;
         app.attached_images = attached_images;
+        app.export_author = export_author;
+        app.export_language = export_language;
+        app.export_cover = export_cover;
         app
     }
 
@@ -19278,12 +19329,52 @@ blockquote {
             digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14],
             digest[15]
         );
+        // Optional cover: the chosen attachment becomes the cover image and a
+        // first page in the spine. Skipped silently when it is gone.
+        if let Some(wanted) = &self.export_cover {
+            if let Some(img) = self.attached_images.iter().find(|i| &i.id == wanted) {
+                if let Some((bytes, ext)) =
+                    self.resolve_image_bytes(&format!("attachment:{}", img.id))
+                {
+                    let file = format!("cover.{ext}");
+                    resources.push(
+                        craft_epub::Resource::new(
+                            "cover-image",
+                            format!("images/{file}"),
+                            ImageStore::mime_for(&ext),
+                            bytes,
+                        )
+                        .with_properties("cover-image")
+                        .stored(),
+                    );
+                    let page = format!(
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Cover</title></head><body><div style=\"text-align:center\"><img src=\"images/{file}\" alt=\"Cover\"/></div></body></html>"
+                    );
+                    resources.push(craft_epub::Resource::new(
+                        "cover",
+                        "cover.xhtml",
+                        "application/xhtml+xml",
+                        page.into_bytes(),
+                    ));
+                    spine.insert(0, "cover".to_string());
+                }
+            }
+        }
+
         let book = craft_epub::Book {
             metadata: craft_epub::Metadata {
                 identifier: format!("urn:uuid:{ident}"),
                 title: stem,
-                language: "en".to_string(),
-                creators: Vec::new(),
+                language: if self.export_language.trim().is_empty() {
+                    "en".to_string()
+                } else {
+                    self.export_language.trim().to_string()
+                },
+                creators: if self.export_author.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![self.export_author.trim().to_string()]
+                },
                 subjects: Vec::new(),
                 description: None,
                 modified: format_utc_timestamp(SystemTime::now()),
@@ -19698,11 +19789,21 @@ blockquote {
             let export_css = self.export_css.clone();
             let attached_fonts = self.attached_fonts.clone();
             let attached_images = self.attached_images.clone();
+            let export_author = self.export_author.clone();
+            let export_language = self.export_language.clone();
+            let export_cover = self.export_cover.clone();
             let idxs = targets.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let mut app =
-                    Self::export_worker_app(sheets, export_css, attached_fonts, attached_images);
+                let mut app = Self::export_worker_app(
+                    sheets,
+                    export_css,
+                    attached_fonts,
+                    attached_images,
+                    export_author,
+                    export_language,
+                    export_cover,
+                );
                 let (bytes, mut worker_warnings) = match fmt {
                     ExportFormat::Pdf => app.export_pdf_bytes(&idxs),
                     ExportFormat::Docx => (app.export_docx_bytes(&idxs), Vec::new()),
@@ -19808,6 +19909,9 @@ blockquote {
             selected_sheets: self.selected_sheets.clone(),
             export_css: self.export_css.clone(),
             export_css_name: self.export_css_name.clone(),
+            export_author: self.export_author.clone(),
+            export_language: self.export_language.clone(),
+            export_cover: self.export_cover.clone(),
             style_guide_added: self.style_guide_added,
             style_guide_version: self.style_guide_version,
             present_demo_added: self.present_demo_added,
@@ -24155,6 +24259,66 @@ blockquote {
                 });
                                 }
                                 SettingsTab::Editor => {
+
+                Self::dashboard_section(ui, self.theme, "EXPORT");
+                Self::dashboard_card(ui, self.theme, |ui| {
+                    ui.label(RichText::new("Author").small().color(self.theme.text_dim()));
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.export_author)
+                                .hint_text("Name written into EPUB metadata"),
+                        )
+                        .changed()
+                    {
+                        self.save_library();
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("eBook language")
+                            .small()
+                            .color(self.theme.text_dim()),
+                    );
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.export_language)
+                                .hint_text("BCP 47, e.g. en, en-GB, de"),
+                        )
+                        .changed()
+                    {
+                        self.save_library();
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("EPUB cover")
+                            .small()
+                            .color(self.theme.text_dim()),
+                    );
+                    let current = self
+                        .export_cover
+                        .as_ref()
+                        .and_then(|id| self.attached_images.iter().find(|img| &img.id == id))
+                        .map(|img| img.name.clone())
+                        .unwrap_or_else(|| "None".to_string());
+                    egui::ComboBox::from_id_salt("epub cover")
+                        .selected_text(current)
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.export_cover.is_none(), "None")
+                                .clicked()
+                            {
+                                self.export_cover = None;
+                                self.save_library();
+                            }
+                            for img in self.attached_images.clone() {
+                                let picked = self.export_cover.as_deref() == Some(img.id.as_str());
+                                if ui.selectable_label(picked, &img.name).clicked() {
+                                    self.export_cover = Some(img.id.clone());
+                                    self.save_library();
+                                }
+                            }
+                        });
+                });
 
                 ui.horizontal(|ui| {
                     ui.label("Font:");
@@ -33064,6 +33228,9 @@ mod tests {
             nav_forward: Vec::new(),
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: false,
             present_demo_added: false,
             style_guide_version: 0,
@@ -33907,6 +34074,9 @@ mod tests {
             selected_sheets: app.selected_sheets.clone(),
             export_css: app.export_css.clone(),
             export_css_name: app.export_css_name.clone(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: app.style_guide_added,
             present_demo_added: app.present_demo_added,
             style_guide_version: app.style_guide_version,
@@ -34753,6 +34923,9 @@ mod tests {
             selected_sheets: vec![1],
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: WritingApp::STYLE_GUIDE_VERSION,
@@ -39758,6 +39931,9 @@ mod tests {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: String::new(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: 0,
@@ -40081,6 +40257,9 @@ mod tests {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: String::new(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: 0,
@@ -40239,6 +40418,9 @@ mod tests {
             selected_sheets: Vec::new(),
             export_css: String::new(),
             export_css_name: String::new(),
+            export_author: String::new(),
+            export_language: "en".to_string(),
+            export_cover: None,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: 0,
@@ -41783,6 +41965,56 @@ mod tests {
     }
 
     #[test]
+    fn epub_carries_author_language_and_optional_cover() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content = "# A book\n\nBody.".to_string();
+        app.export_author = "Ada Lovelace".to_string();
+        app.export_language = "en-GB".to_string();
+        let id = attach_test_image(&mut app, &test_png_bytes(), "cover", "png");
+        app.export_cover = Some(id);
+        let epub = app.export_epub_bytes(&[0]);
+        let entries = parse_zip_deflate(&epub).expect("valid epub");
+        let part = |name: &str| {
+            entries
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+                .unwrap_or_default()
+        };
+        let opf = part("OEBPS/content.opf");
+        assert!(opf.contains("Ada Lovelace"), "creator in the OPF");
+        assert!(opf.contains("en-GB"), "language in the OPF");
+        assert!(opf.contains("cover-image"), "cover image in the manifest");
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"OEBPS/cover.xhtml"), "cover page written");
+        assert!(
+            opf.contains("<itemref idref=\"cover\"/>"),
+            "the cover opens the spine"
+        );
+    }
+
+    /// No author, no cover: the package still has a language and no creator.
+    #[test]
+    fn epub_without_metadata_stays_plain() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content = "# Plain".to_string();
+        app.export_author.clear();
+        app.export_cover = None;
+        let epub = app.export_epub_bytes(&[0]);
+        let entries = parse_zip_deflate(&epub).expect("valid epub");
+        let opf = entries
+            .iter()
+            .find(|(n, _)| n == "OEBPS/content.opf")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .unwrap_or_default();
+        assert!(!opf.contains("dc:creator"), "no empty creator element");
+        assert!(opf.contains("en"), "language defaults to English");
+        assert!(!opf.contains("cover-image"), "no cover without one");
+    }
+
+    #[test]
     fn export_worker_app_matches_ui_bytes() {
         let app = sample_app();
         let idxs = vec![0];
@@ -41794,6 +42026,9 @@ mod tests {
             app.export_css.clone(),
             app.attached_fonts.clone(),
             app.attached_images.clone(),
+            app.export_author.clone(),
+            app.export_language.clone(),
+            app.export_cover.clone(),
         );
         assert_eq!(worker.export_docx_bytes(&idxs), ui_docx);
         // The EPUB writes when it was made, so compare everything except the
