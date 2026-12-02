@@ -18943,6 +18943,230 @@ blockquote {
         xml
     }
 
+    /// The export stylesheet as Word styles: one paragraph style per element,
+    /// so the document carries the look the CSS describes. This is the
+    /// translator that keeps the stylesheet system as the source of truth.
+    fn craft_stylesheet(theme: &ExportTheme) -> craft_wordmodel::StyleSheet {
+        use craft_wordmodel::props::LineSpacing;
+        use craft_wordmodel::{Align, CharProps, ParaProps, Style, StyleKind};
+        let color = |rgb: Option<(u8, u8, u8)>| {
+            rgb.map(|(r, g, b)| {
+                craft_wordmodel::TextColor::Rgb(
+                    craft_wordmodel::Rgb::parse(&format!("#{r:02x}{g:02x}{b:02x}"))
+                        .unwrap_or_default(),
+                )
+            })
+        };
+        let style = |id: &str, name: &str, el: &ElStyle, next: &str| Style {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".to_string()),
+            next: Some(next.to_string()),
+            linked: None,
+            para: ParaProps {
+                align: Some(match el.align {
+                    ExportAlign::Left => Align::Left,
+                    ExportAlign::Center => Align::Center,
+                    ExportAlign::Right => Align::Right,
+                    ExportAlign::Justify => Align::Justify,
+                }),
+                space_after: el.space_after_pt,
+                line_spacing: el.line_height.map(LineSpacing::Multiple),
+                indent_first: el.text_indent,
+                indent_left: el.margin_left,
+                indent_right: el.margin_right,
+                page_break_before: el.break_before.then_some(true),
+                ..Default::default()
+            },
+            chr: CharProps {
+                size: Some(el.size_pt),
+                bold: el.bold.then_some(true),
+                italic: el.italic.then_some(true),
+                color: color(el.color),
+                font: el.family.clone(),
+                ..Default::default()
+            },
+            priority: None,
+            quick: true,
+            hidden: false,
+            builtin: false,
+            locked: false,
+            default: false,
+            table: None,
+            para_change: None,
+            chr_change: None,
+        };
+        craft_wordmodel::StyleSheet {
+            default_chr: CharProps {
+                font: theme.body.family.clone(),
+                size: Some(theme.body.size_pt),
+                ..Default::default()
+            },
+            default_para: ParaProps {
+                space_after: theme.body.space_after_pt,
+                line_spacing: theme.body.line_height.map(LineSpacing::Multiple),
+                ..Default::default()
+            },
+            default_para_present: true,
+            styles: vec![
+                style("Title", "Title", &theme.title, "Body"),
+                style("Heading1", "Heading 1", &theme.h1, "Body"),
+                style("Heading2", "Heading 2", &theme.h2, "Body"),
+                style("Heading3", "Heading 3", &theme.h3, "Body"),
+                style("Body", "Body", &theme.body, "Body"),
+                style("Quote", "Quote", &theme.quote, "Body"),
+                style("Code", "Code", &theme.code, "Body"),
+            ],
+            latent_styles: None,
+        }
+    }
+
+    /// One paragraph in a style, its inline markup turned into runs: bold,
+    /// italic, code and links are carried as run properties, links as real
+    /// hyperlinks. Tables, images and equations are not in this slice.
+    fn craft_para(
+        text: &str,
+        style: &str,
+        theme: &ExportTheme,
+        link_color: Option<(u8, u8, u8)>,
+        page_break_before: bool,
+    ) -> craft_wordmodel::Paragraph {
+        use craft_wordmodel::{CharProps, Run, TextColor};
+        let mut para = craft_wordmodel::Paragraph::new();
+        para.props.style = Some(style.to_string());
+        if page_break_before {
+            para.props.page_break_before = Some(true);
+        }
+        for span in Self::parse_spans(text) {
+            let len = span.text.len();
+            if len == 0 {
+                continue;
+            }
+            para.text.push_str(&span.text);
+            let mut props = CharProps::default();
+            if span.bold {
+                props.bold = Some(true);
+            }
+            if span.italic {
+                props.italic = Some(true);
+            }
+            if span.code {
+                props.font = Some("Courier New".to_string());
+            }
+            if let Some(href) = &span.href {
+                props.link = Some(href.clone());
+                if let Some((r, g, b)) = link_color {
+                    props.color = Some(TextColor::Rgb(
+                        craft_wordmodel::Rgb::parse(&format!("#{r:02x}{g:02x}{b:02x}"))
+                            .unwrap_or_default(),
+                    ));
+                }
+            }
+            para.runs.push(Run { len, props });
+        }
+        para
+    }
+
+    /// A wordmodel document for these sheets, built from the same blocks the
+    /// other exporters use.
+    fn craft_document(&self, idxs: &[usize], theme: &ExportTheme) -> craft_wordmodel::Document {
+        use craft_wordmodel::{Block as WmBlock, SectionProps};
+        let mut doc = craft_wordmodel::Document::default();
+        doc.styles = std::sync::Arc::new(Self::craft_stylesheet(theme));
+        let link_color = theme.link_color;
+        let mut first = true;
+        for idx in idxs {
+            let Some(sheet) = self.sheets.get(*idx) else {
+                continue;
+            };
+            let title = Self::inferred_title(&sheet.content);
+            doc.body
+                .push(std::sync::Arc::new(WmBlock::Para(Self::craft_para(
+                    &title,
+                    "Title",
+                    theme,
+                    link_color,
+                    !first || theme.title.break_before,
+                ))));
+            first = false;
+            for block in self.content_blocks(&sheet.content) {
+                let para = match block {
+                    Block::Heading(n, t) => {
+                        let style = if n <= 1 {
+                            "Heading1"
+                        } else if n == 2 {
+                            "Heading2"
+                        } else {
+                            "Heading3"
+                        };
+                        Self::craft_para(&t, style, theme, link_color, false)
+                    }
+                    Block::Bullet(t) => {
+                        Self::craft_para(&format!("• {t}"), "Body", theme, link_color, false)
+                    }
+                    Block::Numbered(n, t) => {
+                        Self::craft_para(&format!("{n}. {t}"), "Body", theme, link_color, false)
+                    }
+                    Block::Task(done, t) => Self::craft_para(
+                        &format!("{} {t}", if done { "☑" } else { "☐" }),
+                        "Body",
+                        theme,
+                        link_color,
+                        false,
+                    ),
+                    Block::Quote(t) => Self::craft_para(&t, "Quote", theme, link_color, false),
+                    Block::Code(t) => Self::craft_para(&t, "Code", theme, link_color, false),
+                    Block::Hr => Self::craft_para("—", "Body", theme, link_color, false),
+                    Block::Math(t) => Self::craft_para(&t, "Body", theme, link_color, false),
+                    Block::Para(t) => Self::craft_para(&t, "Body", theme, link_color, false),
+                    // Tables and images come next; their text is kept so the
+                    // slice does not silently drop content.
+                    Block::Image { alt, .. } => {
+                        Self::craft_para(&alt, "Body", theme, link_color, false)
+                    }
+                    Block::Table { headers, rows, .. } => {
+                        let mut text = headers.join(" | ");
+                        for row in rows {
+                            text.push('\n');
+                            text.push_str(&row.join(" | "));
+                        }
+                        Self::craft_para(&text, "Body", theme, link_color, false)
+                    }
+                };
+                doc.body.push(std::sync::Arc::new(WmBlock::Para(para)));
+            }
+        }
+        doc.last_section = SectionProps {
+            page_w: theme
+                .page
+                .as_ref()
+                .and_then(|p| p.size)
+                .map(|(w, _)| w)
+                .unwrap_or(612.0),
+            page_h: theme
+                .page
+                .as_ref()
+                .and_then(|p| p.size)
+                .map(|(_, h)| h)
+                .unwrap_or(792.0),
+            margin_top: theme.page_margin(0).unwrap_or(72.0),
+            margin_bottom: theme.page_margin(2).unwrap_or(72.0),
+            margin_left: theme.page_margin(3).unwrap_or(72.0),
+            margin_right: theme.page_margin(1).unwrap_or(72.0),
+            ..Default::default()
+        };
+        doc
+    }
+
+    /// DOCX bytes through craft-docx. Not wired to the picker yet: the old
+    /// writer stays until the corpus passes.
+    fn export_docx_craft_bytes(&self, idxs: &[usize]) -> Vec<u8> {
+        let theme = ExportTheme::from_css(&self.export_css);
+        let doc = self.craft_document(idxs, &theme);
+        craft_docx::write(&doc).unwrap_or_default()
+    }
+
     fn export_docx_bytes(&self, idxs: &[usize]) -> Vec<u8> {
         let theme = ExportTheme::from_css(&self.export_css);
         let link_color = theme.link_color;
@@ -38354,6 +38578,51 @@ mod tests {
 
     /// Parse a stored (uncompressed) ZIP into (name, data) entries, checking
     /// local headers, sizes and CRCs. Returns `None` if malformed.
+    /// Like `parse_stored_zip`, but also inflates deflated entries: craft-docx
+    /// writes Deflate, and the tests need to look inside its package.
+    fn parse_zip_deflate(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+        use std::io::Read as _;
+        fn u16le(b: &[u8]) -> usize {
+            b[0] as usize | ((b[1] as usize) << 8)
+        }
+        fn u32le(b: &[u8]) -> u32 {
+            b[0] as u32 | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24)
+        }
+        let mut entries = Vec::new();
+        let mut pos = 0;
+        while pos + 30 <= bytes.len() {
+            if bytes[pos..pos + 4] != [0x50, 0x4b, 0x03, 0x04] {
+                break;
+            }
+            let method = u16le(&bytes[pos + 8..pos + 10]);
+            let comp = u32le(&bytes[pos + 18..pos + 22]) as usize;
+            let name_len = u16le(&bytes[pos + 26..pos + 28]);
+            let extra = u16le(&bytes[pos + 28..pos + 30]);
+            let name_start = pos + 30;
+            let data_start = name_start + name_len + extra;
+            if data_start + comp > bytes.len() {
+                return None;
+            }
+            let name = std::str::from_utf8(&bytes[name_start..name_start + name_len])
+                .ok()?
+                .to_string();
+            let data = match method {
+                0 => bytes[data_start..data_start + comp].to_vec(),
+                8 => {
+                    let mut out = Vec::new();
+                    flate2::read::DeflateDecoder::new(&bytes[data_start..data_start + comp])
+                        .read_to_end(&mut out)
+                        .ok()?;
+                    out
+                }
+                _ => return None,
+            };
+            entries.push((name, data));
+            pos = data_start + comp;
+        }
+        Some(entries)
+    }
+
     fn parse_stored_zip(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         fn u16le(b: &[u8]) -> usize {
             b[0] as usize | ((b[1] as usize) << 8)
@@ -39057,6 +39326,36 @@ mod tests {
             }
         }
         panic!("timed out waiting for labeled node: {label}");
+    }
+
+    #[test]
+    fn craft_docx_carries_styles_and_inline_markup() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content =
+            "# A heading\n\n## Section\n\nA **bold** and *italic* [link](https://example.com).\n\n> quoted"
+                .to_string();
+        let docx = app.export_docx_craft_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let part = |name: &str| {
+            entries
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+                .unwrap_or_default()
+        };
+        let document = part("word/document.xml");
+        // The stylesheet became named styles, and the markup became runs.
+        assert!(document.contains("Heading2"), "heading style applied");
+        assert!(document.contains("<w:b"), "bold run");
+        assert!(document.contains("<w:i"), "italic run");
+        assert!(
+            document.contains("hyperlink") || document.contains("r:id"),
+            "link is a hyperlink"
+        );
+        let styles = part("word/styles.xml");
+        assert!(styles.contains("Quote"), "quote style defined");
+        assert!(styles.contains("Title"), "title style defined");
     }
 
     #[test]
