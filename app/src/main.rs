@@ -25371,12 +25371,11 @@ blockquote {
             }
             self.preview_window_placed = true;
         }
-        ctx.show_viewport_immediate(Self::preview_viewport_id(), builder, |vctx, _| {
-            // Panels are drawn on a Ui now: the viewport hands out its root one.
-            vctx.root_ui(|root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    self.render_preview_viewport(vctx, ui);
-                });
+        ctx.show_viewport_immediate(Self::preview_viewport_id(), builder, |ui, _| {
+            // 0.37 hands the viewport's Ui to the callback; panels hang off it.
+            let vctx = ui.ctx().clone();
+            egui::CentralPanel::default().show(ui, |ui| {
+                self.render_preview_viewport(&vctx, ui);
             });
         });
     }
@@ -26899,43 +26898,39 @@ impl WritingApp {
                 )
             }
         };
-        ctx.show_viewport_immediate(Self::present_viewport_id(), builder, |vctx, _| {
-            // The viewport's root Ui is the panel parent in 0.37; clone the
-            // context so input can be read while it is borrowed.
-            let vctx = vctx.clone();
-            vctx.root_ui(|root| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(bg).inner_margin(if edge_to_edge {
-                        egui::Margin::same(0)
-                    } else {
-                        egui::Margin::symmetric(32, 24)
-                    }))
-                    .show(root, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        // Audience viewport input: arrows/space advance, Esc ends.
-                        if vctx
-                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-                        {
-                            self.close_present();
-                            return;
-                        }
-                        let total = self.present_count_cached();
-                        if vctx.input_mut(|i| {
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
-                                || i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)
-                                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-                        }) {
-                            self.present_step(1, total);
-                        }
-                        if vctx.input_mut(|i| {
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
-                                || i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp)
-                        }) {
-                            self.present_step(-1, total);
-                        }
-                        self.render_audience_viewport(&vctx, ui);
-                    });
-            });
+        ctx.show_viewport_immediate(Self::present_viewport_id(), builder, |ui, _| {
+            // The callback owns the viewport's Ui in 0.37; the context comes
+            // from it so input can be read while the panel borrows the Ui.
+            let vctx = ui.ctx().clone();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(bg).inner_margin(if edge_to_edge {
+                    egui::Margin::same(0)
+                } else {
+                    egui::Margin::symmetric(32, 24)
+                }))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    // Audience viewport input: arrows/space advance, Esc ends.
+                    if vctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                        self.close_present();
+                        return;
+                    }
+                    let total = self.present_count_cached();
+                    if vctx.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+                    }) {
+                        self.present_step(1, total);
+                    }
+                    if vctx.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp)
+                    }) {
+                        self.present_step(-1, total);
+                    }
+                    self.render_audience_viewport(&vctx, ui);
+                });
         });
     }
 
