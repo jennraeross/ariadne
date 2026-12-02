@@ -107,9 +107,9 @@ properties.
 document and `craft-docx` writes it — named styles from the export theme,
 `numbering.xml` with restarts, real hyperlinks, OMML equations (the sheet's
 LaTeX is parsed into a tree, so a fraction stays a fraction), and a
-section/page setup from `@page`. The old writer is gone. Task items are the
-U+2611/U+2610 glyphs until `wordmodel` carries paragraph-level content
-controls.
+section/page setup from `@page`. The old writer is gone. Task items are
+Word check-box content controls (`w14:checkbox`) around the state glyph, so
+they are clickable in Word and still read as a box elsewhere.
 
 **Work (revised after reading the exporter):** replace the internals of
 `export_docx_bytes` in place rather than swapping in `craft_docx::write` — the

@@ -19071,26 +19071,37 @@ blockquote {
         para
     }
 
-    /// A task item with its box: the glyph is drawn in a symbol font so Word
-    /// shows a box, not an empty rectangle. The model has no paragraph-level
-    /// content controls yet, so this is not a clickable check box.
+    /// A task item with its box: a Word check-box content control around the
+    /// state glyph, so clicking it in Word flips the stored state. The glyph
+    /// is drawn in a symbol font and stays as the visible text in readers
+    /// that do not render content controls.
     fn craft_task(done: bool, text: &str) -> craft_wordmodel::Paragraph {
-        use craft_wordmodel::{CharProps, Run};
-        let glyph = if done { '\u{2611}' } else { '\u{2610}' }.to_string();
+        use craft_wordmodel::{CharProps, ContentControl, ControlKind, InlineObject, Run};
         let mut para = craft_wordmodel::Paragraph::new();
         para.props.style = Some("Body".to_string());
-        let mut props = CharProps::default();
-        props.font = Some("Segoe UI Symbol".to_string());
-        para.text.push_str(&glyph);
-        para.runs.push(Run {
-            len: glyph.len(),
-            props,
+        // A real Word check box: clicking it in Word flips the stored state.
+        // The glyph inside keeps that state visible in readers that do not
+        // draw content controls, and in the paragraph's plain text.
+        let mut control = ContentControl::new(ControlKind::CheckBox {
+            checked: done,
+            checked_char: '\u{2612}',
+            checked_font: "Segoe UI Symbol".to_string(),
+            unchecked_char: '\u{2610}',
+            unchecked_font: "Segoe UI Symbol".to_string(),
         });
-        para.text.push(' ');
-        para.runs.push(Run {
-            len: 1,
-            props: CharProps::default(),
-        });
+        control.block = false;
+        para.push_object(
+            InlineObject::ControlStart {
+                control: Box::new(control),
+            },
+            &CharProps::default(),
+        );
+        let mut glyph_props = CharProps::default();
+        glyph_props.font = Some("Segoe UI Symbol".to_string());
+        let glyph = if done { '\u{2612}' } else { '\u{2610}' }.to_string();
+        para.push_text(&glyph, &glyph_props);
+        para.push_object(InlineObject::ControlEnd, &CharProps::default());
+        para.push_text(" ", &CharProps::default());
         for span in Self::parse_spans(text) {
             if span.text.is_empty() {
                 continue;
@@ -39514,6 +39525,39 @@ mod tests {
         assert!(document.contains("<w:tbl>"), "table element written");
         assert!(document.contains("Left") && document.contains("Right"));
         assert!(document.contains("one") && document.contains("two"));
+    }
+
+    /// A task item is a Word content control with a check-box state, not
+    /// just a glyph: clicking it in Word flips the stored state.
+    #[test]
+    fn craft_docx_task_is_a_real_check_box() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content = "# Tasks\n\n- [x] Done\n- [ ] Open".to_string();
+        let docx = app.export_docx_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .unwrap_or_default();
+        assert!(
+            document.contains("<w:sdt>"),
+            "content control in the paragraph"
+        );
+        assert!(document.contains("<w14:checkbox>"), "Word check box");
+        assert!(
+            document.contains("w14:checked w14:val=\"1\""),
+            "the done task is checked"
+        );
+        assert!(
+            document.contains("w14:checked w14:val=\"0\""),
+            "the open task is unchecked"
+        );
+        assert!(
+            document.contains("\\u{2612}") || document.contains('\u{2612}'),
+            "the state glyph stays as visible content"
+        );
     }
 
     #[test]
