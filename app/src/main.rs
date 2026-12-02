@@ -1763,6 +1763,9 @@ struct SavedLibrary {
     /// English spelling variety the checker uses. Absent: American.
     #[serde(default)]
     spell_dialect: SpellDialect,
+    /// BCP 47 tag of the proofing language. Absent: English.
+    #[serde(default)]
+    proof_language: String,
     /// Custom dictionary additions, synced across devices via the union
     /// merge below (either side may add words independently).
     #[serde(default)]
@@ -2862,6 +2865,41 @@ impl SpellDialect {
     }
 }
 
+/// Languages the proofing picker offers: English runs on Harper, the rest
+/// on craft-proof with an installed Hunspell dictionary.
+const PROOF_LANGUAGES: [(&str, &str); 10] = [
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("it", "Italian"),
+    ("hr", "Croatian"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("cs", "Czech"),
+    ("id", "Indonesian"),
+];
+
+/// The picker tag for a stored language: English variants are English (the
+/// variety setting covers them), an empty value is English.
+fn proof_language_tag(language: &str) -> &str {
+    let tag = language.trim();
+    if tag.is_empty() || tag.to_ascii_lowercase().starts_with("en") {
+        "en"
+    } else {
+        tag
+    }
+}
+
+fn proof_language_label(language: &str) -> &str {
+    let tag = proof_language_tag(language);
+    PROOF_LANGUAGES
+        .iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, label)| *label)
+        .unwrap_or(tag)
+}
+
 /// Grammar checking session: a background Harper worker over the
 /// effective custom dictionary, plus a per-sheet lint cache keyed by
 /// content hash so idle frames cost nothing.
@@ -2875,6 +2913,9 @@ struct GrammarState {
     enabled: bool,
     /// English variety the checker accepts (persisted).
     dialect: SpellDialect,
+    /// BCP 47 tag of the language being proofed (persisted). Empty or `en*`
+    /// means English, which keeps Harper.
+    language: String,
     /// Custom dictionary additions (persisted + synced).
     dict_adds: std::collections::BTreeSet<String>,
     /// Custom dictionary removals; beats additions on both sides.
@@ -2915,6 +2956,7 @@ struct LintJob {
     hash: u64,
     generation: u64,
     dialect: SpellDialect,
+    language: String,
     text: String,
     words: std::collections::BTreeSet<String>,
     ignored: std::collections::HashSet<(String, String)>,
@@ -4662,6 +4704,7 @@ impl WritingApp {
             app.keyword_styles = saved.keyword_styles;
             app.grammar.enabled = saved.grammar_enabled;
             app.grammar.dialect = saved.spell_dialect;
+            app.grammar.language = saved.proof_language;
             app.typewriter = saved.typewriter;
             app.focus_mode = saved.focus_mode;
             app.focus_scope = saved.focus_scope;
@@ -4845,6 +4888,17 @@ impl WritingApp {
                     app.split_sheet = Some(second);
                 }
             }
+        }
+        // Proofing dictionaries live beside the library, so a user can drop
+        // a Hunspell .aff/.dic pair there without hunting for the system
+        // folder. craft-proof also looks in the usual system locations.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = Self::library_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .map(|d| d.join("dictionaries"))
+        {
+            let _ = std::fs::create_dir_all(&dir);
+            craft_proof::set_dictionaries_folder(Some(dir));
         }
         app
     }
@@ -7578,6 +7632,7 @@ blockquote {
             hash,
             generation: grammar.generation,
             dialect: grammar.dialect,
+            language: grammar.language.clone(),
             text: sheet.content.clone(),
             words: grammar::effective_words(&adds, &removes),
             ignored: grammar.ignored.clone(),
@@ -7590,8 +7645,25 @@ blockquote {
         }
     }
 
-    /// Background lint loop for [`GrammarState::worker`]: owns one Harper
-    /// checker, rebuilding it only when the custom dictionary changes.
+    /// The checker for a language. English keeps Harper (its curated grammar
+    /// and the chosen spelling variety); any other tag goes to craft-proof,
+    /// which checks with an installed Hunspell dictionary (or reports that
+    /// there is none).
+    fn grammar_checker(
+        words: &std::collections::BTreeSet<String>,
+        dialect: SpellDialect,
+        language: &str,
+    ) -> grammar::Checker {
+        let tag = language.trim();
+        if tag.is_empty() || tag.to_ascii_lowercase().starts_with("en") {
+            grammar::Checker::new(words, dialect.harper())
+        } else {
+            grammar::Checker::new_proof(words, craft_proof::ProofLang::from_tag(Some(tag)))
+        }
+    }
+
+    /// Background lint loop for [`GrammarState::worker`]: owns one checker,
+    /// rebuilding it only when the dictionary, variety or language changes.
     /// Jobs run strictly in order so every send gets its result and the
     /// main thread's hash/generation checks stay decisive.
     fn grammar_worker_loop(
@@ -7601,14 +7673,26 @@ blockquote {
         let mut checker: Option<grammar::Checker> = None;
         let mut built_for: u64 = 0;
         let mut built_dialect = SpellDialect::American;
+        let mut built_language = String::new();
         while let Ok(job) = jobs.recv() {
             let fingerprint = grammar::dictionary_fingerprint(&job.words);
             let active = match checker.as_mut() {
-                Some(c) if built_for == fingerprint && built_dialect == job.dialect => c,
+                Some(c)
+                    if built_for == fingerprint
+                        && built_dialect == job.dialect
+                        && built_language == job.language =>
+                {
+                    c
+                }
                 _ => {
-                    checker = Some(grammar::Checker::new(&job.words, job.dialect.harper()));
+                    checker = Some(Self::grammar_checker(
+                        &job.words,
+                        job.dialect,
+                        &job.language,
+                    ));
                     built_for = fingerprint;
                     built_dialect = job.dialect;
+                    built_language = job.language.clone();
                     checker.as_mut().expect("just built")
                 }
             };
@@ -7643,7 +7727,7 @@ blockquote {
         let adds: Vec<String> = grammar.dict_adds.iter().cloned().collect();
         let removes: Vec<String> = grammar.dict_removes.iter().cloned().collect();
         let words = grammar::effective_words(&adds, &removes);
-        let mut checker = grammar::Checker::new(&words, grammar.dialect.harper());
+        let mut checker = Self::grammar_checker(&words, grammar.dialect, &grammar.language);
         let issues = checker.lint(&sheet.content, &grammar.ignored);
         grammar.cache.insert(sel, CachedLint { hash, issues });
     }
@@ -7696,7 +7780,7 @@ blockquote {
         let adds: Vec<String> = grammar.dict_adds.iter().cloned().collect();
         let removes: Vec<String> = grammar.dict_removes.iter().cloned().collect();
         let words = grammar::effective_words(&adds, &removes);
-        let mut checker = grammar::Checker::new(&words, grammar.dialect.harper());
+        let mut checker = Self::grammar_checker(&words, grammar.dialect, &grammar.language);
         let issues = checker.lint(&sheet.content, &grammar.ignored);
         grammar.cache.insert(sel, CachedLint { hash, issues });
         grammar.pending.remove(&sel);
@@ -9690,6 +9774,7 @@ blockquote {
             icloud_dir: None,
             grammar_enabled: self.grammar.enabled,
             spell_dialect: self.grammar.dialect,
+            proof_language: self.grammar.language.clone(),
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -9978,6 +10063,7 @@ blockquote {
             icloud_dir: None,
             grammar_enabled: self.grammar.enabled,
             spell_dialect: self.grammar.dialect,
+            proof_language: self.grammar.language.clone(),
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -10224,6 +10310,7 @@ blockquote {
             icloud_dir: anchor,
             grammar_enabled: self.grammar.enabled,
             spell_dialect: self.grammar.dialect,
+            proof_language: self.grammar.language.clone(),
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -10301,6 +10388,7 @@ blockquote {
                     icloud_dir: None,
                     grammar_enabled: true,
                     spell_dialect: crate::SpellDialect::American,
+                    proof_language: "en".to_string(),
                     typewriter: false,
                     focus_mode: false,
                     focus_scope: FocusScope::default(),
@@ -10484,6 +10572,7 @@ blockquote {
             icloud_dir: None,
             grammar_enabled: true,
             spell_dialect: crate::SpellDialect::American,
+            proof_language: "en".to_string(),
             typewriter: false,
             focus_mode: false,
             focus_scope: store.focus_scope,
@@ -10665,6 +10754,7 @@ blockquote {
             icloud_dir: None,
             grammar_enabled: true,
             spell_dialect: crate::SpellDialect::American,
+            proof_language: "en".to_string(),
             typewriter: false,
             focus_mode: false,
             focus_scope: istore.focus_scope,
@@ -16274,6 +16364,7 @@ blockquote {
         dims: (f32, f32),
         margins: [f32; 4],
         metrics: Option<&PdfMetrics>,
+        hyphen_lang: craft_text::hyphen::Lang,
     ) -> Vec<Vec<PdfPlaced>> {
         let (page_w, page_h) = dims;
         let [mt, mr, mb, ml] = margins;
@@ -16345,7 +16436,7 @@ blockquote {
                             // hyphenation point when that keeps more of the
                             // line, so justified text keeps even spacing.
                             let mut placed = false;
-                            for bp in craft_text::hyphen::hyphen_points(w, &hyphens)
+                            for bp in craft_text::hyphen::hyphen_points_in(w, &hyphens, hyphen_lang)
                                 .iter()
                                 .rev()
                                 .copied()
@@ -16938,7 +17029,11 @@ blockquote {
             theme.page_margin(3).unwrap_or(Self::PDF_MARGIN),
         ];
         let metrics = self.pdf_metrics_for_blocks(&items);
-        let pages = Self::layout_pdf_pages(items, dims, margins, Some(&metrics));
+        // Hyphenate in the proofing language; languages with no patterns
+        // fall back to English rather than not breaking words at all.
+        let hyphen_lang = craft_text::hyphen::Lang::for_language(&self.grammar.language)
+            .unwrap_or(craft_text::hyphen::Lang::English);
+        let pages = Self::layout_pdf_pages(items, dims, margins, Some(&metrics), hyphen_lang);
         let (plan, mut plan_warnings) = self.plan_pdf_fonts(&pages);
         warnings.append(&mut plan_warnings);
         let bytes = match plan {
@@ -17385,7 +17480,13 @@ blockquote {
                     } else {
                         [mt, half + pad, mb, ml]
                     };
-                    let text_pages = Self::layout_pdf_pages(items, dims, text_margins, None);
+                    let text_pages = Self::layout_pdf_pages(
+                        items,
+                        dims,
+                        text_margins,
+                        None,
+                        craft_text::hyphen::Lang::English,
+                    );
                     if text_pages.len() != 1 {
                         // Text alone overflows the column: fall back to
                         // sequential pages rather than hiding content.
@@ -17396,7 +17497,13 @@ blockquote {
                         all_pages.extend(text_pages);
                         let img_blocks: Vec<PdfBlock> =
                             slide_imgs.into_iter().map(PdfBlock::Image).collect();
-                        let img_pages = Self::layout_pdf_pages(img_blocks, dims, MARGINS, None);
+                        let img_pages = Self::layout_pdf_pages(
+                            img_blocks,
+                            dims,
+                            MARGINS,
+                            None,
+                            craft_text::hyphen::Lang::English,
+                        );
                         for _ in &img_pages {
                             all_bgs.push(bg_rgb);
                             all_margins.push(MARGINS);
@@ -17442,7 +17549,13 @@ blockquote {
                     for img in slide_imgs {
                         items.push(PdfBlock::Image(img));
                     }
-                    let pages = Self::layout_pdf_pages(items, dims, MARGINS, None);
+                    let pages = Self::layout_pdf_pages(
+                        items,
+                        dims,
+                        MARGINS,
+                        None,
+                        craft_text::hyphen::Lang::English,
+                    );
                     for _ in &pages {
                         all_bgs.push(bg_rgb);
                         all_margins.push(MARGINS);
@@ -20229,6 +20342,7 @@ blockquote {
             icloud_dir: None,
             grammar_enabled: self.grammar.enabled,
             spell_dialect: self.grammar.dialect,
+            proof_language: self.grammar.language.clone(),
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -24757,6 +24871,39 @@ blockquote {
                             }
                         });
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Spelling language:");
+                    egui::ComboBox::from_id_salt("proof language")
+                        .selected_text(proof_language_label(&self.grammar.language))
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for (tag, label) in PROOF_LANGUAGES {
+                                let picked = proof_language_tag(&self.grammar.language) == tag;
+                                if ui.selectable_label(picked, label).clicked() && !picked {
+                                    self.grammar.language = tag.to_string();
+                                    // Cached issues came from the old language.
+                                    self.grammar.cache.clear();
+                                    self.grammar.generation += 1;
+                                    self.save_library();
+                                }
+                            }
+                        });
+                });
+                // A language other than English needs its Hunspell dictionary;
+                // say so instead of leaving the page silently unmarked.
+                if proof_language_tag(&self.grammar.language) != "en" {
+                    if let Some(name) =
+                        craft_proof::missing_dictionary(Some(&self.grammar.language))
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "No {name} dictionary installed. Add a Hunspell .aff/.dic pair where craft-proof looks (your Hunspell or LibreOffice dictionaries folder)."
+                            ))
+                            .small()
+                            .color(self.theme.text_dim()),
+                        );
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label(format!(
                         "Dictionary: {} word{}",
@@ -34417,6 +34564,7 @@ mod tests {
             icloud_dir: None,
             grammar_enabled: true,
             spell_dialect: crate::SpellDialect::American,
+            proof_language: "en".to_string(),
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
@@ -36000,8 +36148,13 @@ mod tests {
         ));
         // 28 pt of usable width fits the 20 pt line; the old 0.5-em guess
         // called it 35 pt and wrapped.
-        let pages =
-            WritingApp::layout_pdf_pages(vec![item], (48.0, 200.0), [10.0; 4], Some(&metrics));
+        let pages = WritingApp::layout_pdf_pages(
+            vec![item],
+            (48.0, 200.0),
+            [10.0; 4],
+            Some(&metrics),
+            craft_text::hyphen::Lang::English,
+        );
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].len(), 1, "one measured line, not two guesses");
     }
@@ -36039,8 +36192,13 @@ mod tests {
         ));
         // 30 pt fits six half-em characters: "x hy-" (5) but not
         // "x hyphen-" (9).
-        let pages =
-            WritingApp::layout_pdf_pages(vec![item], (50.0, 200.0), [10.0; 4], Some(&metrics));
+        let pages = WritingApp::layout_pdf_pages(
+            vec![item],
+            (50.0, 200.0),
+            [10.0; 4],
+            Some(&metrics),
+            craft_text::hyphen::Lang::English,
+        );
         let first = pages[0]
             .iter()
             .find_map(|p| match p {
@@ -36076,7 +36234,13 @@ mod tests {
             false,
             false,
         ));
-        let pages = WritingApp::layout_pdf_pages(vec![item], (120.0, 400.0), [10.0; 4], None);
+        let pages = WritingApp::layout_pdf_pages(
+            vec![item],
+            (120.0, 400.0),
+            [10.0; 4],
+            None,
+            craft_text::hyphen::Lang::English,
+        );
         let lines: Vec<&PdfLine> = pages[0]
             .iter()
             .filter_map(|p| match p {
@@ -39950,6 +40114,42 @@ mod tests {
     /// The sheet's LaTeX survives parsing, and the exports use it: Word gets
     /// a real fraction, HTML/EPUB get MathML, while the readable text stays
     /// for PDF and Markdown.
+    /// English (any regional tag) stays on Harper; another language goes to
+    /// craft-proof, and a tag with no proofing language is harmless.
+    #[test]
+    fn proofing_language_routes_to_the_right_checker() {
+        use std::collections::BTreeSet;
+        let words = BTreeSet::new();
+        for tag in ["", "en", "en-GB", "EN-us"] {
+            assert!(
+                matches!(
+                    WritingApp::grammar_checker(&words, crate::SpellDialect::American, tag),
+                    grammar::Checker::English { .. }
+                ),
+                "{tag:?} uses Harper"
+            );
+            assert_eq!(crate::proof_language_tag(tag), "en");
+        }
+        for tag in ["es", "pl", "es-MX"] {
+            assert!(
+                matches!(
+                    WritingApp::grammar_checker(&words, crate::SpellDialect::American, tag),
+                    grammar::Checker::Proof { .. }
+                ),
+                "{tag:?} uses craft-proof"
+            );
+        }
+        assert_eq!(crate::proof_language_label("en-GB"), "English");
+        assert_eq!(crate::proof_language_label("es"), "Spanish");
+
+        // A language craft-proof has no module for must not panic when the
+        // sheet is linted; it simply finds nothing.
+        let mut checker =
+            WritingApp::grammar_checker(&words, crate::SpellDialect::American, "x-none");
+        let issues = checker.lint("Anything at all.", &std::collections::HashSet::new());
+        assert!(issues.is_empty(), "no checker, no issues");
+    }
+
     /// The variety decides which spelling is the odd one out, and the
     /// setting round-trips by name.
     #[test]
@@ -40572,6 +40772,7 @@ mod tests {
             icloud_dir: None,
             grammar_enabled: true,
             spell_dialect: crate::SpellDialect::American,
+            proof_language: "en".to_string(),
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
@@ -40901,6 +41102,7 @@ mod tests {
             icloud_dir: None,
             grammar_enabled: true,
             spell_dialect: crate::SpellDialect::American,
+            proof_language: "en".to_string(),
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
@@ -41063,6 +41265,7 @@ mod tests {
             icloud_dir: None,
             grammar_enabled: true,
             spell_dialect: crate::SpellDialect::American,
+            proof_language: "en".to_string(),
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),

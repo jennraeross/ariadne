@@ -145,13 +145,22 @@ pub fn dictionary_fingerprint(words: &BTreeSet<String>) -> u64 {
     h
 }
 
-/// Harper wrapper: curated dictionary merged with the user's words.
-pub struct Checker {
-    dictionary: Arc<MergedDictionary>,
-    linter: LintGroup,
+/// Which backend answers the squiggles: Harper for English (its curated
+/// grammar plus the chosen spelling variety), `craft-proof` for the other
+/// languages (an installed Hunspell dictionary, or none).
+pub enum Checker {
+    English {
+        dictionary: Arc<MergedDictionary>,
+        linter: LintGroup,
+    },
+    Proof {
+        lang: craft_proof::ProofLang,
+    },
 }
 
 impl Checker {
+    /// Harper for English, over the curated dictionary merged with the
+    /// user's words.
     pub fn new(custom_words: &BTreeSet<String>, dialect: Dialect) -> Self {
         let mut custom = MutableDictionary::new();
         for w in custom_words {
@@ -162,7 +171,16 @@ impl Checker {
         merged.add_dictionary(Arc::new(custom));
         let dictionary = Arc::new(merged);
         let linter = LintGroup::new_curated(dictionary.clone(), dialect);
-        Self { dictionary, linter }
+        Self::English { dictionary, linter }
+    }
+
+    /// `craft-proof` for a non-English language. The user's custom words go
+    /// to its process-wide user dictionary, which applies to every language.
+    pub fn new_proof(custom_words: &BTreeSet<String>, lang: craft_proof::ProofLang) -> Self {
+        for w in custom_words {
+            craft_proof::add_word(w);
+        }
+        Self::Proof { lang }
     }
 
     /// Lint `text`, skipping ignored `(message, covered)` pairs.
@@ -175,13 +193,64 @@ impl Checker {
         if text.chars().count() > MAX_LINT_CHARS {
             return Vec::new();
         }
-        let document = Document::new_markdown_default(text, &self.dictionary);
-        let mut lints = self.linter.lint(&document);
-        lints.sort_by_key(|l| (l.span.start, l.span.end));
-        lints
-            .iter()
-            .filter_map(|l| Issue::from_lint(l, text, ignored))
-            .collect()
+        match self {
+            Checker::English { dictionary, linter } => {
+                let document = Document::new_markdown_default(text, dictionary);
+                let mut lints = linter.lint(&document);
+                lints.sort_by_key(|l| (l.span.start, l.span.end));
+                lints
+                    .iter()
+                    .filter_map(|l| Issue::from_lint(l, text, ignored))
+                    .collect()
+            }
+            Checker::Proof { lang } => {
+                // craft-proof speaks byte offsets (Harper speaks char
+                // indices), so slice the text by bytes here.
+                let spans = [(0..text.len(), *lang)];
+                let raw = craft_proof::check_text_with(
+                    text,
+                    &spans,
+                    &craft_proof::Options::default(),
+                    true,
+                    false,
+                );
+                let mut issues: Vec<Issue> = raw
+                    .into_iter()
+                    .filter_map(|i| {
+                        if i.end <= i.start
+                            || i.end > text.len()
+                            || !text.is_char_boundary(i.start)
+                            || !text.is_char_boundary(i.end)
+                        {
+                            return None;
+                        }
+                        let covered = text[i.start..i.end].to_string();
+                        if covered.trim().is_empty()
+                            || ignored.contains(&(i.message.clone(), covered.clone()))
+                        {
+                            return None;
+                        }
+                        Some(Issue {
+                            start: i.start,
+                            end: i.end,
+                            kind: match i.kind {
+                                craft_proof::IssueKind::Spelling => IssueKind::Spelling,
+                                craft_proof::IssueKind::Grammar => IssueKind::Grammar,
+                            },
+                            message: i.message,
+                            suggestions: i
+                                .suggestions
+                                .into_iter()
+                                .map(AppliedSuggestion::Replace)
+                                .collect(),
+                            covered,
+                        })
+                    })
+                    .collect();
+                issues.sort_by_key(|i| (i.start, i.end));
+                issues
+            }
+        }
     }
 }
 

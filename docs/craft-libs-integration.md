@@ -24,7 +24,7 @@ Everything below is egui-free.
 | 1 | **Manuscript import** — drop a `.docx`, `.doc`, `.odt`, `.rtf`, `.html`, `.epub` and get a sheet | `craft-docx`, `craft-doc-binary`, `craft-odf[text]`, `craft-rtf[doc]`, `craft-html[flow]`, `craft-epub`, `craft-markdown`, `craft-flow`, `craft-wordmodel` | **in progress** |
 | 2 | **DOCX export that Word understands** — real Heading styles, numbered lists, clickable links, OMML equations, document properties | `craft-docx`, `craft-flow`, `craft-wordmodel`, `craft-math` | done (2026-12-02) |
 | 3 | **EPUB 3 export** — nav document, metadata, cover, per-chapter XHTML | `craft-epub` | done (2026-12-02) |
-| 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | in progress (dialect done) |
+| 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | done (2026-12-02) |
 | 5 | **Real RTF tables** instead of space-aligned columns | `craft-rtf[doc]` | todo |
 | 6 | **Present → PPTX** — masters, layouts, notes rather than hand-built slides | `craft-pptx` | todo |
 | 7 | **Dialogs that don't freeze the window** on slow mounts | `craft-dialogs` (no `ui`) | done (2026-12-01) |
@@ -223,3 +223,9 @@ resetting, and settings survive upgrades through migrations.
   A theme whose families are not installed now falls back to an embedded
   system font instead of the base-14 set, so bullets, check marks and
   Unicode survive.
+- 2026-12-02: proofing languages: Settings › Checking picks English
+  (Harper, with the variety) or Spanish, Polish, Portuguese, Italian,
+  Croatian, Turkish, Russian, Czech or Indonesian (craft-proof with an
+  installed Hunspell dictionary; a note says when one is missing). Proofing
+  dictionaries can live beside the library in `dictionaries/`. PDF
+  hyphenation uses the same language when craft-text has its patterns.
