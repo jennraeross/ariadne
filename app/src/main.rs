@@ -470,6 +470,10 @@ fn web_drops_drain() -> Vec<(String, Vec<u8>)> {
         .unwrap_or_default()
 }
 
+/// DOCX through craft-libs. Off until the corpus comparison passes; the
+/// hand-written writer is what ships.
+const CRAFT_DOCX_ENABLED: bool = false;
+
 /// Whether the installed-font catalog contributed to the cached family list.
 static FONT_CATALOG_IN_FAMILIES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -19068,6 +19072,120 @@ blockquote {
         para
     }
 
+    /// A pipe table as a real Word table: one row of header cells in bold,
+    /// then the body rows, with the column alignment the markdown declared.
+    fn craft_table(
+        headers: &[String],
+        rows: &[Vec<String>],
+        aligns: &[ExportAlign],
+        theme: &ExportTheme,
+        link_color: Option<(u8, u8, u8)>,
+    ) -> craft_wordmodel::Table {
+        use craft_wordmodel::{Cell, Row, Table};
+        let cols = headers.len().max(1);
+        let width = 468.0 / cols as f32;
+        let mut table = Table {
+            grid: vec![width; cols],
+            ..Default::default()
+        };
+        let cell = |text: &str, bold: bool, align: Option<ExportAlign>| -> Cell {
+            let mut para = Self::craft_para(text, "Body", theme, link_color, false);
+            if bold {
+                for run in &mut para.runs {
+                    run.props.bold = Some(true);
+                }
+            }
+            if let Some(align) = align {
+                para.props.align = Some(match align {
+                    ExportAlign::Left => craft_wordmodel::Align::Left,
+                    ExportAlign::Center => craft_wordmodel::Align::Center,
+                    ExportAlign::Right => craft_wordmodel::Align::Right,
+                    ExportAlign::Justify => craft_wordmodel::Align::Justify,
+                });
+            }
+            let mut cell = Cell::empty();
+            cell.blocks = vec![std::sync::Arc::new(craft_wordmodel::Block::Para(para))];
+            cell
+        };
+        table.rows.push(Row {
+            cells: headers
+                .iter()
+                .enumerate()
+                .map(|(i, h)| cell(h, true, aligns.get(i).copied()))
+                .collect(),
+            ..Default::default()
+        });
+        for row in rows {
+            table.rows.push(Row {
+                cells: row
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| cell(c, false, aligns.get(i).copied()))
+                    .collect(),
+                ..Default::default()
+            });
+        }
+        table
+    }
+
+    /// A picture paragraph: the image is added to the document's media and
+    /// scaled down (never up) to the page's content width, centred the way
+    /// the other exporters place it.
+    fn craft_image_para(
+        &self,
+        doc: &mut craft_wordmodel::Document,
+        alt: &str,
+        src: &str,
+        theme: &ExportTheme,
+    ) -> craft_wordmodel::Paragraph {
+        use craft_wordmodel::{InlineObject, Run};
+        let mut para = craft_wordmodel::Paragraph::new();
+        para.props.style = Some("Body".to_string());
+        para.props.align = Some(craft_wordmodel::Align::Center);
+        let Some((bytes, ext)) = self.resolve_image_bytes(src) else {
+            para.text = format!("[image: {}]", if alt.is_empty() { "image" } else { alt });
+            para.runs.push(Run {
+                len: para.text.len(),
+                props: Default::default(),
+            });
+            return para;
+        };
+        let (w_px, h_px) = Self::image_dimensions(&bytes).unwrap_or((600, 400));
+        let page_w = theme
+            .page
+            .as_ref()
+            .and_then(|p| p.size)
+            .map(|(w, _)| w)
+            .unwrap_or(612.0);
+        let content_w =
+            (page_w - theme.page_margin(3).unwrap_or(72.0) - theme.page_margin(1).unwrap_or(72.0))
+                .max(36.0);
+        let px_in_pt = 0.75;
+        let (mut w, mut h) = (w_px as f32 * px_in_pt, h_px as f32 * px_in_pt);
+        if w > content_w {
+            let scale = content_w / w;
+            w *= scale;
+            h *= scale;
+        }
+        let media = doc.add_media(bytes, &ext);
+        para.text.push('\u{FFFC}');
+        para.runs.push(Run {
+            len: '\u{FFFC}'.len_utf8(),
+            props: Default::default(),
+        });
+        para.objects.push(InlineObject::Image {
+            media,
+            w,
+            h,
+            alt: alt.to_string(),
+            float: Default::default(),
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        });
+        para
+    }
+
     /// A wordmodel document for these sheets, built from the same blocks the
     /// other exporters use.
     fn craft_document(&self, idxs: &[usize], theme: &ExportTheme) -> craft_wordmodel::Document {
@@ -19122,16 +19240,21 @@ blockquote {
                     Block::Para(t) => Self::craft_para(&t, "Body", theme, link_color, false),
                     // Tables and images come next; their text is kept so the
                     // slice does not silently drop content.
-                    Block::Image { alt, .. } => {
-                        Self::craft_para(&alt, "Body", theme, link_color, false)
+                    Block::Image { alt, src } => {
+                        let image = self.craft_image_para(&mut doc, &alt, &src, theme);
+                        doc.body.push(std::sync::Arc::new(WmBlock::Para(image)));
+                        continue;
                     }
-                    Block::Table { headers, rows, .. } => {
-                        let mut text = headers.join(" | ");
-                        for row in rows {
-                            text.push('\n');
-                            text.push_str(&row.join(" | "));
-                        }
-                        Self::craft_para(&text, "Body", theme, link_color, false)
+                    Block::Table {
+                        headers,
+                        rows,
+                        aligns,
+                    } => {
+                        doc.body
+                            .push(std::sync::Arc::new(WmBlock::Table(Self::craft_table(
+                                &headers, &rows, &aligns, theme, link_color,
+                            ))));
+                        continue;
                     }
                 };
                 doc.body.push(std::sync::Arc::new(WmBlock::Para(para)));
@@ -19920,7 +20043,14 @@ blockquote {
                     Self::export_worker_app(sheets, export_css, attached_fonts, attached_images);
                 let (bytes, mut worker_warnings) = match fmt {
                     ExportFormat::Pdf => app.export_pdf_bytes(&idxs),
-                    ExportFormat::Docx => (app.export_docx_bytes(&idxs), Vec::new()),
+                    ExportFormat::Docx => (
+                        if CRAFT_DOCX_ENABLED {
+                            app.export_docx_craft_bytes(&idxs)
+                        } else {
+                            app.export_docx_bytes(&idxs)
+                        },
+                        Vec::new(),
+                    ),
                     ExportFormat::Epub => (app.export_epub_bytes(&idxs), Vec::new()),
                     _ => (Vec::new(), Vec::new()),
                 };
@@ -19991,7 +20121,13 @@ blockquote {
                 warnings.append(&mut w);
                 bytes
             }
-            ExportFormat::Docx => self.export_docx_bytes(targets),
+            ExportFormat::Docx => {
+                if CRAFT_DOCX_ENABLED {
+                    self.export_docx_craft_bytes(targets)
+                } else {
+                    self.export_docx_bytes(targets)
+                }
+            }
             ExportFormat::Epub => self.export_epub_bytes(targets),
         };
         (bytes, warnings)
@@ -39326,6 +39462,111 @@ mod tests {
             }
         }
         panic!("timed out waiting for labeled node: {label}");
+    }
+
+    /// The corpus gate for the switch: both writers must keep the same words,
+    /// so flipping the flag cannot lose content. Links are the intended
+    /// difference (the old writer spells the URL out, the new one links it).
+    #[test]
+    fn craft_docx_matches_the_old_writer_text() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content = "# A heading\n\n## Section\n\nA **bold** and *italic* \
+[link](https://example.com).\n\n> quoted\n\n- one\n- two\n\n```\ncode line\n```\n\n\
+| Left | Right |\n| :--- | ---: |\n| one | two |"
+            .to_string();
+        fn text_of(entries: &[(String, Vec<u8>)]) -> String {
+            let doc = entries
+                .iter()
+                .find(|(n, _)| n == "word/document.xml")
+                .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+                .unwrap_or_default();
+            let bytes = doc.as_bytes();
+            let mut out = String::new();
+            let mut i = 0;
+            while i + 4 < bytes.len() {
+                if &bytes[i..i + 4] == b"<w:t" {
+                    let after_tag = bytes.get(i + 4).copied();
+                    if matches!(after_tag, Some(b'>') | Some(b' ')) {
+                        if let Some(gt) = doc[i..].find('>') {
+                            let body = &doc[i + gt + 1..];
+                            if let Some(end) = body.find("</w:t>") {
+                                out.push_str(&body[..end]);
+                                out.push(' ');
+                                i = i + gt + 1 + end;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+        let old = parse_stored_zip(&app.export_docx_bytes(&[0])).expect("old docx");
+        let new = parse_zip_deflate(&app.export_docx_craft_bytes(&[0])).expect("new docx");
+        let old_text = text_of(&old);
+        let new_text = text_of(&new);
+        assert!(!old_text.trim().is_empty());
+        for word in old_text.split_whitespace() {
+            let clean: String = word
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '•')
+                .collect();
+            if clean.len() < 2 || clean.starts_with("http") {
+                continue;
+            }
+            assert!(
+                new_text.contains(&clean),
+                "new writer dropped {clean:?}; it has {new_text:?}"
+            );
+        }
+        let new_doc = new
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .unwrap_or_default();
+        assert!(new_doc.contains("hyperlink"), "the link is a hyperlink");
+    }
+
+    #[test]
+    fn craft_docx_embeds_an_attached_image() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        let id = attach_test_image(&mut app, &test_png_bytes(), "red", "png");
+        app.sheets[0].content = format!("# A heading\n\n![Red](attachment:{id})");
+        let docx = app.export_docx_craft_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("word/media/")),
+            "image stored in the package, got: {names:?}"
+        );
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("document part");
+        assert!(document.contains("<w:drawing>"), "picture drawn");
+        assert!(document.contains("Red"), "alt text kept");
+    }
+
+    #[test]
+    fn craft_docx_table_is_a_real_table() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content =
+            "# A heading\n\n| Left | Right |\n| :--- | ---: |\n| one | two |".to_string();
+        let docx = app.export_docx_craft_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("document part");
+        assert!(document.contains("<w:tbl>"), "table element written");
+        assert!(document.contains("Left") && document.contains("Right"));
+        assert!(document.contains("one") && document.contains("two"));
     }
 
     #[test]
