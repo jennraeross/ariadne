@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 #
-# Screenshot regression gate for the egui migration.
+# Screenshot regression gate for the UI.
+#
+# The committed goldens are the CURRENT baseline (egui 0.37 since 8e798c7),
+# not the 0.31 migration base. The trampoline below still knows how to build a
+# 0.31 base, but after the migration merge `merge-base main HEAD` is HEAD, so
+# it is historical only: the 0.31 images live in commit bcf2883 and are not
+# enforceable by this gate.
 #
 # Scenes: library, sheets, editor, split-side, split-stack, present-console,
 # settings-appearance.

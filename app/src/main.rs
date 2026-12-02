@@ -2532,6 +2532,10 @@ struct WritingApp {
     screenshot_requested: bool,
     caret_blink_start: f64,
     caret_key: (usize, usize),
+    /// Pending autoscroll target for each sidebar list, applied to the
+    /// ScrollArea on the next frame (`State` has no public setter in 0.37).
+    group_scroll_next: Option<f32>,
+    sheet_scroll_next: Option<f32>,
     /// Deleted sheet/group UUIDs with their sections. Saved split by
     /// section into each store file. Session-persisted via save/load.
     tombstones: Vec<Tombstone>,
@@ -4338,6 +4342,8 @@ impl WritingApp {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -6173,6 +6179,7 @@ blockquote {
         ctx: &egui::Context,
         output: &egui::scroll_area::ScrollAreaOutput<R>,
         dragging: bool,
+        next_offset: &mut Option<f32>,
     ) {
         if !dragging {
             return;
@@ -6197,11 +6204,12 @@ blockquote {
             return;
         }
         let max = (output.content_size.y - view.height()).max(0.0);
-        let mut state = output.state;
-        let next = (state.offset().y + dy).clamp(0.0, max);
-        if next != state.offset().y {
-            state.offset().y = next;
-            state.store(ctx, output.id);
+        let current = output.state.offset().y;
+        let next = (current + dy).clamp(0.0, max);
+        if (next - current).abs() > f32::EPSILON {
+            // `State::offset()` is a copy and there is no setter, so the
+            // target is handed to the ScrollArea on the next frame.
+            *next_offset = Some(next);
             ctx.request_repaint();
         }
     }
@@ -14334,12 +14342,16 @@ blockquote {
         let mut last_archive_status: Option<String> = None;
         let mut last_import_status: Option<String> = None;
         for file in &dropped {
-            // On the web a dropped file is read asynchronously (bytes_async), and
-            // this handler is synchronous: skip there rather than block the frame.
+            // On the web a dropped file is read asynchronously (bytes_async) and
+            // this handler is synchronous, so the drop is refused loudly rather
+            // than done silently: the overlay no longer promises it either.
             #[cfg(target_arch = "wasm32")]
             let (name, bytes): (String, Vec<u8>) = {
+                self.status =
+                    "Dropped files can't be read in the browser build; use Import manuscript."
+                        .to_string();
                 skipped += 1;
-                continue;
+                break;
             };
             #[cfg(not(target_arch = "wasm32"))]
             let (name, bytes) = {
@@ -17937,6 +17949,8 @@ blockquote {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -23871,7 +23885,6 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut scale, 0.75..=2.0)
-                            .text("Interface scale")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -23936,7 +23949,6 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut speed, 0.25..=4.0)
-                            .text("Scroll speed")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -28257,6 +28269,7 @@ impl WritingApp {
                     .min_scrolled_height(card_h)
                     .max_height(card_h)
                     .auto_shrink([false, false])
+                    .scroll_source(egui::scroll_area::ScrollSource::NONE)
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(width);
@@ -30976,678 +30989,605 @@ impl eframe::App for WritingApp {
                     let mut mark: Option<(egui::Rect, DropZone)> = None;
                     let dim = self.theme.text_dim();
                     let row_text = self.theme.text_main();
-                    let scroll =
-                        ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                // Section: smart filters.
-                                ui.label(RichText::new("LIBRARY").size(9.5).strong().color(dim));
-                                for (fi, f) in [
-                                    SmartFilter::All,
-                                    SmartFilter::Last7Days,
-                                    SmartFilter::Favorites,
-                                    SmartFilter::OpenFiles,
-                                    SmartFilter::Trash,
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    let selected = self.selection == SidebarSelection::Filter(f);
-                                    let label =
-                                        RichText::new(format!("{}  {}", f.icon(), f.title()))
-                                            .size(15.0)
-                                            .color(if selected {
-                                                self.theme.text_bright()
-                                            } else {
-                                                row_text
-                                            });
-                                    let resp = full_width_row(
-                                        ui,
-                                        egui::Id::new(("filter-row", fi)),
-                                        egui::Sense::click(),
-                                        24.0,
-                                        selected,
-                                        None,
-                                        |child| full_width_row_label(child, label),
+                    let mut group_area = ScrollArea::vertical().auto_shrink([false, false]);
+                    if let Some(y) = self.group_scroll_next.take() {
+                        group_area = group_area.vertical_scroll_offset(y);
+                    }
+                    let scroll = group_area.show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        // Section: smart filters.
+                        ui.label(RichText::new("LIBRARY").size(9.5).strong().color(dim));
+                        for (fi, f) in [
+                            SmartFilter::All,
+                            SmartFilter::Last7Days,
+                            SmartFilter::Favorites,
+                            SmartFilter::OpenFiles,
+                            SmartFilter::Trash,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let selected = self.selection == SidebarSelection::Filter(f);
+                            let label = RichText::new(format!("{}  {}", f.icon(), f.title()))
+                                .size(15.0)
+                                .color(if selected {
+                                    self.theme.text_bright()
+                                } else {
+                                    row_text
+                                });
+                            let resp = full_width_row(
+                                ui,
+                                egui::Id::new(("filter-row", fi)),
+                                egui::Sense::click(),
+                                24.0,
+                                selected,
+                                None,
+                                |child| full_width_row_label(child, label),
+                            );
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                action = Some(TreeAction::Select(SidebarSelection::Filter(f)));
+                            }
+                        }
+                        ui.add_space(8.0);
+                        for section in Self::visible_sections() {
+                            // Section header doubles as the drop target for
+                            // the section top level (un-nest to the end).
+                            let header_resp = ui
+                                .horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(section.sidebar_title().to_uppercase())
+                                            .size(9.5)
+                                            .strong()
+                                            .color(dim),
                                     );
-                                    if resp.hovered() {
-                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if resp.clicked() {
-                                        action =
-                                            Some(TreeAction::Select(SidebarSelection::Filter(f)));
-                                    }
-                                }
-                                ui.add_space(8.0);
-                                for section in Self::visible_sections() {
-                                    // Section header doubles as the drop target for
-                                    // the section top level (un-nest to the end).
-                                    let header_resp = ui
-                                        .horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(
-                                                    section.sidebar_title().to_uppercase(),
-                                                )
-                                                .size(9.5)
-                                                .strong()
-                                                .color(dim),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new(icon::PLUS)
-                                                                    .size(14.0)
-                                                                    .color(dim),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .on_hover_text(format!(
-                                                            "New group in {}",
-                                                            section.title()
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        action =
-                                                            Some(TreeAction::NewGroup(section));
-                                                    }
-                                                },
-                                            );
-                                        })
-                                        .response;
-                                    {
-                                        // Onto-header = move to top level, end.
-                                        let header_target = |d: usize| -> Option<usize> {
-                                            let g = self.groups.get(d)?;
-                                            if g.section != section {
-                                                return None;
-                                            }
-                                            let cur = self.group_children(section, None);
-                                            let noop = g.parent.is_none() && cur.last() == Some(&d);
-                                            if noop {
-                                                return None;
-                                            }
-                                            Some(cur.iter().filter(|c| **c != d).count())
-                                        };
-                                        // Geometry-gated like the rows below: the
-                                        // tooltip ghost occludes the header for
-                                        // hit-testing mid-drag.
-                                        if let Some(p) = ui.ctx().pointer_interact_pos() {
-                                            if header_resp.rect.contains(p) {
-                                                if let Some(dragged) =
-                                                    egui::DragAndDrop::payload::<GroupPayload>(
-                                                        ui.ctx(),
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(icon::PLUS)
+                                                            .size(14.0)
+                                                            .color(dim),
                                                     )
-                                                {
-                                                    if header_target(dragged.0).is_some() {
-                                                        ui.painter().rect_stroke(
-                                                            header_resp.rect.expand(2.0),
-                                                            4.0,
-                                                            egui::Stroke::new(
-                                                                1.5_f32,
-                                                                self.theme.accent(),
-                                                            ),
-                                                            egui::StrokeKind::Outside,
-                                                        );
-                                                    }
-                                                }
-                                                if ui.ctx().input(|i| i.pointer.any_released()) {
-                                                    if let Some(dragged) =
-                                                        egui::DragAndDrop::take_payload::<
-                                                            GroupPayload,
-                                                        >(
-                                                            ui.ctx()
-                                                        )
-                                                    {
-                                                        if let Some(k) = header_target(dragged.0) {
-                                                            drop_request =
-                                                                Some((dragged.0, None, k));
-                                                        }
-                                                    }
-                                                }
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "New group in {}",
+                                                    section.title()
+                                                ))
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::NewGroup(section));
                                             }
-                                        } else if let Some(dragged) =
-                                            header_resp.dnd_release_payload::<GroupPayload>()
+                                        },
+                                    );
+                                })
+                                .response;
+                            {
+                                // Onto-header = move to top level, end.
+                                let header_target = |d: usize| -> Option<usize> {
+                                    let g = self.groups.get(d)?;
+                                    if g.section != section {
+                                        return None;
+                                    }
+                                    let cur = self.group_children(section, None);
+                                    let noop = g.parent.is_none() && cur.last() == Some(&d);
+                                    if noop {
+                                        return None;
+                                    }
+                                    Some(cur.iter().filter(|c| **c != d).count())
+                                };
+                                // Geometry-gated like the rows below: the
+                                // tooltip ghost occludes the header for
+                                // hit-testing mid-drag.
+                                if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                    if header_resp.rect.contains(p) {
+                                        if let Some(dragged) =
+                                            egui::DragAndDrop::payload::<GroupPayload>(ui.ctx())
                                         {
-                                            if let Some(k) = header_target(dragged.0) {
-                                                drop_request = Some((dragged.0, None, k));
+                                            if header_target(dragged.0).is_some() {
+                                                ui.painter().rect_stroke(
+                                                    header_resp.rect.expand(2.0),
+                                                    4.0,
+                                                    egui::Stroke::new(1.5_f32, self.theme.accent()),
+                                                    egui::StrokeKind::Outside,
+                                                );
+                                            }
+                                        }
+                                        if ui.ctx().input(|i| i.pointer.any_released()) {
+                                            if let Some(dragged) =
+                                                egui::DragAndDrop::take_payload::<GroupPayload>(
+                                                    ui.ctx(),
+                                                )
+                                            {
+                                                if let Some(k) = header_target(dragged.0) {
+                                                    drop_request = Some((dragged.0, None, k));
+                                                }
                                             }
                                         }
                                     }
-                                    let flat = self.flatten_section_groups(section);
-                                    for (gi, depth) in flat.iter().copied() {
-                                        let (name, expanded, has_children) = self
-                                            .groups
-                                            .get(gi)
-                                            .map(|g| {
-                                                (
-                                                    g.name.clone(),
-                                                    g.expanded,
-                                                    !self
-                                                        .group_children(g.section, Some(gi))
-                                                        .is_empty(),
+                                } else if let Some(dragged) =
+                                    header_resp.dnd_release_payload::<GroupPayload>()
+                                {
+                                    if let Some(k) = header_target(dragged.0) {
+                                        drop_request = Some((dragged.0, None, k));
+                                    }
+                                }
+                            }
+                            let flat = self.flatten_section_groups(section);
+                            for (gi, depth) in flat.iter().copied() {
+                                let (name, expanded, has_children) = self
+                                    .groups
+                                    .get(gi)
+                                    .map(|g| {
+                                        (
+                                            g.name.clone(),
+                                            g.expanded,
+                                            !self.group_children(g.section, Some(gi)).is_empty(),
+                                        )
+                                    })
+                                    .unwrap_or_else(|| ("?".to_string(), false, false));
+                                let selected = self.selection == SidebarSelection::Group(gi)
+                                    || self.group_has_selection(gi);
+                                let group_sheet_count = self
+                                    .sheets
+                                    .iter()
+                                    .filter(|s| !s.trashed && s.group == Some(gi))
+                                    .count();
+                                // A single click-and-drag interaction covers the
+                                // row, so egui applies its press-then-decide
+                                // grace: plain clicks select, real drags move.
+                                let drag_id = egui::Id::new(("group-drag", gi));
+                                // Inline rename: the row being renamed shows
+                                // a text field instead of its label.
+                                let renaming = self.group_rename.as_deref()
+                                    == self.groups.get(gi).map(|g| g.id.as_str());
+                                let rename_id = egui::Id::new("group_rename_field");
+                                let bright = self.theme.text_bright();
+                                let style = self.group_style(gi);
+                                let glyph = group_icon_glyph(style.icon.as_deref());
+                                let style_color = style
+                                    .color
+                                    .as_deref()
+                                    .and_then(Self::present_color_from_hex);
+                                let selected_fill = if selected { style_color } else { None };
+                                let row_fg = if selected {
+                                    style_color.map(contrasting_text).unwrap_or(bright)
+                                } else {
+                                    style_color
+                                        .map(|c| readable_group_color(c, self.theme.bg_sidebar()))
+                                        .unwrap_or(row_text)
+                                };
+                                // Caret clicks toggle; everything else selects.
+                                // (Caret edge derived from the row geometry;
+                                // kept in sync with the 24px row height and
+                                // indent below.)
+                                let caret_left = ui.available_rect_before_wrap().min.x;
+                                let caret_right = caret_left + depth as f32 * 14.0 + 14.0;
+                                // Whether the group name is clipped with an
+                                // ellipsis (set inside the row closure).
+                                let mut name_clipped = false;
+                                let mut resp = full_width_row(
+                                    ui,
+                                    drag_id,
+                                    egui::Sense::click_and_drag(),
+                                    24.0,
+                                    selected,
+                                    selected_fill,
+                                    |child| {
+                                        if renaming {
+                                            child.spacing_mut().item_spacing.x = 2.0;
+                                            child.add_space(depth as f32 * 14.0);
+                                            child.add_space(14.0);
+                                            child.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut self.group_rename_draft,
                                                 )
-                                            })
-                                            .unwrap_or_else(|| ("?".to_string(), false, false));
-                                        let selected = self.selection
-                                            == SidebarSelection::Group(gi)
-                                            || self.group_has_selection(gi);
-                                        let group_sheet_count = self
-                                            .sheets
-                                            .iter()
-                                            .filter(|s| !s.trashed && s.group == Some(gi))
-                                            .count();
-                                        // A single click-and-drag interaction covers the
-                                        // row, so egui applies its press-then-decide
-                                        // grace: plain clicks select, real drags move.
-                                        let drag_id = egui::Id::new(("group-drag", gi));
-                                        // Inline rename: the row being renamed shows
-                                        // a text field instead of its label.
-                                        let renaming = self.group_rename.as_deref()
-                                            == self.groups.get(gi).map(|g| g.id.as_str());
-                                        let rename_id = egui::Id::new("group_rename_field");
-                                        let bright = self.theme.text_bright();
-                                        let style = self.group_style(gi);
-                                        let glyph = group_icon_glyph(style.icon.as_deref());
-                                        let style_color = style
-                                            .color
-                                            .as_deref()
-                                            .and_then(Self::present_color_from_hex);
-                                        let selected_fill =
-                                            if selected { style_color } else { None };
-                                        let row_fg = if selected {
-                                            style_color.map(contrasting_text).unwrap_or(bright)
+                                                .id(rename_id)
+                                                .frame(egui::Frame::NONE)
+                                                .text_color(row_fg)
+                                                .hint_text("Group name")
+                                                .desired_width(f32::INFINITY),
+                                            );
+                                            // Focus now that the widget
+                                            // exists, then select-all so
+                                            // typing replaces the default.
+                                            if self.group_rename_focus {
+                                                self.group_rename_focus = false;
+                                                child.memory_mut(|m| m.request_focus(rename_id));
+                                                let len = self.group_rename_draft.chars().count();
+                                                if let Some(mut state) = egui::TextEdit::load_state(
+                                                    child.ctx(),
+                                                    rename_id,
+                                                ) {
+                                                    state.cursor.set_char_range(Some(
+                                                        egui::text::CCursorRange::two(
+                                                            egui::text::CCursor::new(0),
+                                                            egui::text::CCursor::new(len),
+                                                        ),
+                                                    ));
+                                                    egui::TextEdit::store_state(
+                                                        child.ctx(),
+                                                        rename_id,
+                                                        state,
+                                                    );
+                                                }
+                                            }
+                                            return;
+                                        }
+                                        child.spacing_mut().item_spacing.x = 2.0;
+                                        child.add_space(depth as f32 * 14.0);
+                                        if has_children {
+                                            let caret = if expanded {
+                                                icon::CARET_DOWN
+                                            } else {
+                                                icon::CARET_RIGHT
+                                            };
+                                            full_width_row_label(
+                                                child,
+                                                RichText::new(caret).size(14.0).color(row_fg),
+                                            );
                                         } else {
-                                            style_color
-                                                .map(|c| {
-                                                    readable_group_color(c, self.theme.bg_sidebar())
-                                                })
-                                                .unwrap_or(row_text)
-                                        };
-                                        // Caret clicks toggle; everything else selects.
-                                        // (Caret edge derived from the row geometry;
-                                        // kept in sync with the 24px row height and
-                                        // indent below.)
-                                        let caret_left = ui.available_rect_before_wrap().min.x;
-                                        let caret_right = caret_left + depth as f32 * 14.0 + 14.0;
-                                        // Whether the group name is clipped with an
-                                        // ellipsis (set inside the row closure).
-                                        let mut name_clipped = false;
-                                        let mut resp = full_width_row(
-                                            ui,
-                                            drag_id,
-                                            egui::Sense::click_and_drag(),
-                                            24.0,
-                                            selected,
-                                            selected_fill,
-                                            |child| {
-                                                if renaming {
-                                                    child.spacing_mut().item_spacing.x = 2.0;
-                                                    child.add_space(depth as f32 * 14.0);
-                                                    child.add_space(14.0);
-                                                    child.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.group_rename_draft,
-                                                        )
-                                                        .id(rename_id)
-                                                        .frame(egui::Frame::NONE)
-                                                        .text_color(row_fg)
-                                                        .hint_text("Group name")
-                                                        .desired_width(f32::INFINITY),
-                                                    );
-                                                    // Focus now that the widget
-                                                    // exists, then select-all so
-                                                    // typing replaces the default.
-                                                    if self.group_rename_focus {
-                                                        self.group_rename_focus = false;
-                                                        child.memory_mut(|m| {
-                                                            m.request_focus(rename_id)
-                                                        });
-                                                        let len =
-                                                            self.group_rename_draft.chars().count();
-                                                        if let Some(mut state) =
-                                                            egui::TextEdit::load_state(
-                                                                child.ctx(),
-                                                                rename_id,
-                                                            )
-                                                        {
-                                                            state.cursor.set_char_range(Some(
-                                                                egui::text::CCursorRange::two(
-                                                                    egui::text::CCursor::new(0),
-                                                                    egui::text::CCursor::new(len),
-                                                                ),
-                                                            ));
-                                                            egui::TextEdit::store_state(
-                                                                child.ctx(),
-                                                                rename_id,
-                                                                state,
-                                                            );
-                                                        }
-                                                    }
-                                                    return;
-                                                }
-                                                child.spacing_mut().item_spacing.x = 2.0;
-                                                child.add_space(depth as f32 * 14.0);
-                                                if has_children {
-                                                    let caret = if expanded {
-                                                        icon::CARET_DOWN
-                                                    } else {
-                                                        icon::CARET_RIGHT
-                                                    };
-                                                    full_width_row_label(
-                                                        child,
-                                                        RichText::new(caret)
-                                                            .size(14.0)
-                                                            .color(row_fg),
-                                                    );
-                                                } else {
-                                                    child.add_space(14.0);
-                                                }
-                                                // Long names truncate with an ellipsis
-                                                // instead of spilling past the row
-                                                // highlight; the full name shows on
-                                                // hover (tooltips wait ~0.5s).
-                                                let full_label = format!("{}  {}", glyph, name);
-                                                let label_color = row_fg;
-                                                let room = child.available_width() - 4.0;
-                                                let full_width = child.fonts_mut(|f| {
-                                                    f.layout(
-                                                        full_label.clone(),
-                                                        egui::FontId::proportional(15.0),
-                                                        label_color,
-                                                        f32::INFINITY,
-                                                    )
-                                                    .rect
-                                                    .width()
-                                                });
-                                                name_clipped = full_width > room;
-                                                let mut group_label = egui::Label::new(
-                                                    RichText::new(full_label)
-                                                        .size(15.0)
-                                                        .color(label_color),
-                                                )
-                                                .selectable(false)
-                                                .sense(egui::Sense::hover());
-                                                if name_clipped {
-                                                    group_label = group_label.truncate();
-                                                }
-                                                child.add(group_label);
-                                                child.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.add_space(6.0);
-                                                        ui.label(
-                                                            RichText::new(
-                                                                group_sheet_count.to_string(),
-                                                            )
-                                                            .size(9.5)
-                                                            .color(if selected {
-                                                                row_fg
-                                                            } else {
-                                                                dim
-                                                            }),
-                                                        );
-                                                    },
+                                            child.add_space(14.0);
+                                        }
+                                        // Long names truncate with an ellipsis
+                                        // instead of spilling past the row
+                                        // highlight; the full name shows on
+                                        // hover (tooltips wait ~0.5s).
+                                        let full_label = format!("{}  {}", glyph, name);
+                                        let label_color = row_fg;
+                                        let room = child.available_width() - 4.0;
+                                        let full_width = child.fonts_mut(|f| {
+                                            f.layout(
+                                                full_label.clone(),
+                                                egui::FontId::proportional(15.0),
+                                                label_color,
+                                                f32::INFINITY,
+                                            )
+                                            .rect
+                                            .width()
+                                        });
+                                        name_clipped = full_width > room;
+                                        let mut group_label = egui::Label::new(
+                                            RichText::new(full_label).size(15.0).color(label_color),
+                                        )
+                                        .selectable(false)
+                                        .sense(egui::Sense::hover());
+                                        if name_clipped {
+                                            group_label = group_label.truncate();
+                                        }
+                                        child.add(group_label);
+                                        child.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(group_sheet_count.to_string())
+                                                        .size(9.5)
+                                                        .color(if selected { row_fg } else { dim }),
                                                 );
                                             },
                                         );
-                                        let in_caret = has_children
-                                            && ui.ctx().pointer_interact_pos().is_some_and(|p| {
-                                                resp.rect.contains(p) && p.x < caret_right
-                                            });
-                                        if in_caret {
-                                            resp = resp.on_hover_text(if expanded {
-                                                "Collapse group"
-                                            } else {
-                                                "Expand group"
-                                            });
-                                        } else if name_clipped {
-                                            resp = resp.on_hover_text(name.clone());
+                                    },
+                                );
+                                let in_caret = has_children
+                                    && ui.ctx().pointer_interact_pos().is_some_and(|p| {
+                                        resp.rect.contains(p) && p.x < caret_right
+                                    });
+                                if in_caret {
+                                    resp = resp.on_hover_text(if expanded {
+                                        "Collapse group"
+                                    } else {
+                                        "Expand group"
+                                    });
+                                } else if name_clipped {
+                                    resp = resp.on_hover_text(name.clone());
+                                }
+                                if resp.clicked() {
+                                    action = Some(if in_caret {
+                                        TreeAction::Toggle(gi)
+                                    } else {
+                                        TreeAction::Select(SidebarSelection::Group(gi))
+                                    });
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Rename group").clicked() {
+                                        action = Some(TreeAction::RenameGroup(gi));
+                                        ui.close();
+                                    }
+                                    if ui.button("New subgroup here").clicked() {
+                                        action = Some(TreeAction::NewSubgroup(gi));
+                                        ui.close();
+                                    }
+                                    let style = self.group_style(gi);
+                                    ui.menu_button("Icon", |ui| {
+                                        if ui
+                                            .button(format!("{}  Default folder", icon::FOLDER))
+                                            .clicked()
+                                        {
+                                            action = Some(TreeAction::SetGroupIcon(gi, None));
+                                            ui.close();
                                         }
-                                        if resp.clicked() {
-                                            action = Some(if in_caret {
-                                                TreeAction::Toggle(gi)
-                                            } else {
-                                                TreeAction::Select(SidebarSelection::Group(gi))
-                                            });
-                                        }
-                                        resp.context_menu(|ui| {
-                                            if ui.button("Rename group").clicked() {
-                                                action = Some(TreeAction::RenameGroup(gi));
+                                        for (key, glyph, label) in GROUP_ICONS {
+                                            let current = style.icon.as_deref() == Some(key);
+                                            if ui
+                                                .button(format!(
+                                                    "{glyph}  {label}{}",
+                                                    if current {
+                                                        format!("  {}", icon::CHECK)
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                ))
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::SetGroupIcon(
+                                                    gi,
+                                                    Some(key.to_string()),
+                                                ));
                                                 ui.close();
                                             }
-                                            if ui.button("New subgroup here").clicked() {
-                                                action = Some(TreeAction::NewSubgroup(gi));
-                                                ui.close();
-                                            }
-                                            let style = self.group_style(gi);
-                                            ui.menu_button("Icon", |ui| {
-                                                if ui
-                                                    .button(format!(
-                                                        "{}  Default folder",
-                                                        icon::FOLDER
-                                                    ))
-                                                    .clicked()
-                                                {
-                                                    action =
-                                                        Some(TreeAction::SetGroupIcon(gi, None));
-                                                    ui.close();
-                                                }
-                                                for (key, glyph, label) in GROUP_ICONS {
-                                                    let current =
-                                                        style.icon.as_deref() == Some(key);
-                                                    if ui
-                                                        .button(format!(
-                                                            "{glyph}  {label}{}",
-                                                            if current {
-                                                                format!("  {}", icon::CHECK)
-                                                            } else {
-                                                                String::new()
-                                                            }
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        action = Some(TreeAction::SetGroupIcon(
-                                                            gi,
-                                                            Some(key.to_string()),
-                                                        ));
-                                                        ui.close();
-                                                    }
-                                                }
-                                            });
-                                            ui.menu_button("Color", |ui| {
-                                                if ui.button("No color").clicked() {
-                                                    action =
-                                                        Some(TreeAction::SetGroupColor(gi, None));
-                                                    ui.close();
-                                                }
-                                                for (hex, label) in GROUP_COLORS {
-                                                    let c = Self::present_color_from_hex(hex)
-                                                        .unwrap_or(Color32::GRAY);
-                                                    let current =
-                                                        style.color.as_deref() == Some(hex);
-                                                    if ui
-                                                        .button(
-                                                            RichText::new(format!(
-                                                                "{}  {label}{}",
-                                                                icon::CIRCLE,
-                                                                if current {
-                                                                    format!("  {}", icon::CHECK)
-                                                                } else {
-                                                                    String::new()
-                                                                }
-                                                            ))
-                                                            .color(readable_group_color(
-                                                                c,
-                                                                self.theme.bg_panel(),
-                                                            )),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        action = Some(TreeAction::SetGroupColor(
-                                                            gi,
-                                                            Some(hex.to_string()),
-                                                        ));
-                                                        ui.close();
-                                                    }
-                                                }
-                                            });
-                                            ui.menu_button("Sort sheets", |ui| {
-                                                for sort in [
-                                                    GroupSort::Manual,
-                                                    GroupSort::Title,
-                                                    GroupSort::Modified,
-                                                    GroupSort::Created,
-                                                ] {
-                                                    let current = style.sort == sort;
-                                                    if ui
-                                                        .button(format!(
-                                                            "{}{}",
-                                                            sort.title(),
-                                                            if current {
-                                                                format!("  {}", icon::CHECK)
-                                                            } else {
-                                                                String::new()
-                                                            }
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        action = Some(TreeAction::SetGroupSort(
-                                                            gi, sort,
-                                                        ));
-                                                        ui.close();
-                                                    }
-                                                }
-                                            });
-                                            ui.separator();
-                                            if ui.button("Delete group").clicked() {
-                                                action = Some(TreeAction::DeleteGroup(gi));
-                                                ui.close();
-                                            }
-                                        });
-                                        if resp.hovered() {
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
-                                        // Inline rename keys: Enter commits (blank
-                                        // reverts), Esc cancels, clicking away
-                                        // abandons. The field surrenders focus on
-                                        // commit/cancel so no dangling focus id
-                                        // outlives the editor.
-                                        if renaming {
-                                            let enter =
-                                                ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                            let esc =
-                                                ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                            if esc {
-                                                self.group_rename = None;
-                                                ui.memory_mut(|m| m.surrender_focus(rename_id));
-                                            } else if enter {
-                                                let draft =
-                                                    std::mem::take(&mut self.group_rename_draft);
-                                                self.group_rename = None;
-                                                ui.memory_mut(|m| m.surrender_focus(rename_id));
-                                                self.commit_group_rename(gi, &draft);
-                                            } else if resp.lost_focus() {
-                                                self.group_rename = None;
-                                            }
+                                    });
+                                    ui.menu_button("Color", |ui| {
+                                        if ui.button("No color").clicked() {
+                                            action = Some(TreeAction::SetGroupColor(gi, None));
+                                            ui.close();
                                         }
-                                        // Drags engage with egui's grace (only after
-                                        // real movement), so clicks stay clicks.
-                                        if ui.ctx().is_being_dragged(drag_id) {
-                                            egui::DragAndDrop::set_payload(
-                                                ui.ctx(),
-                                                GroupPayload(gi),
-                                            );
-                                            Self::drag_ghost(ui, drag_id, |ui| {
-                                                let style = self.group_style(gi);
-                                                ui.label(
+                                        for (hex, label) in GROUP_COLORS {
+                                            let c = Self::present_color_from_hex(hex)
+                                                .unwrap_or(Color32::GRAY);
+                                            let current = style.color.as_deref() == Some(hex);
+                                            if ui
+                                                .button(
                                                     RichText::new(format!(
-                                                        "{}  {}",
-                                                        group_icon_glyph(style.icon.as_deref()),
-                                                        name
+                                                        "{}  {label}{}",
+                                                        icon::CIRCLE,
+                                                        if current {
+                                                            format!("  {}", icon::CHECK)
+                                                        } else {
+                                                            String::new()
+                                                        }
                                                     ))
-                                                    .size(15.0)
-                                                    .color(self.theme.text_bright()),
-                                                );
-                                            });
+                                                    .color(readable_group_color(
+                                                        c,
+                                                        self.theme.bg_panel(),
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::SetGroupColor(
+                                                    gi,
+                                                    Some(hex.to_string()),
+                                                ));
+                                                ui.close();
+                                            }
                                         }
-                                        // Row zones: top third inserts before the row,
-                                        // middle third nests into it, bottom third
-                                        // inserts after it. The highlight always
-                                        // marks exactly where the drop lands.
-                                        let zone_at = |p: egui::Pos2| {
-                                            Self::drop_zone(
-                                                resp.rect.top(),
-                                                resp.rect.height(),
-                                                p.y,
-                                                true,
-                                            )
-                                        };
-                                        let zone_target =
-                                    |d: usize,
-                                     zone: DropZone|
-                                     -> Option<(Option<usize>, usize)> {
+                                    });
+                                    ui.menu_button("Sort sheets", |ui| {
+                                        for sort in [
+                                            GroupSort::Manual,
+                                            GroupSort::Title,
+                                            GroupSort::Modified,
+                                            GroupSort::Created,
+                                        ] {
+                                            let current = style.sort == sort;
+                                            if ui
+                                                .button(format!(
+                                                    "{}{}",
+                                                    sort.title(),
+                                                    if current {
+                                                        format!("  {}", icon::CHECK)
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                ))
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::SetGroupSort(gi, sort));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                    ui.separator();
+                                    if ui.button("Delete group").clicked() {
+                                        action = Some(TreeAction::DeleteGroup(gi));
+                                        ui.close();
+                                    }
+                                });
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                // Inline rename keys: Enter commits (blank
+                                // reverts), Esc cancels, clicking away
+                                // abandons. The field surrenders focus on
+                                // commit/cancel so no dangling focus id
+                                // outlives the editor.
+                                if renaming {
+                                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                    if esc {
+                                        self.group_rename = None;
+                                        ui.memory_mut(|m| m.surrender_focus(rename_id));
+                                    } else if enter {
+                                        let draft = std::mem::take(&mut self.group_rename_draft);
+                                        self.group_rename = None;
+                                        ui.memory_mut(|m| m.surrender_focus(rename_id));
+                                        self.commit_group_rename(gi, &draft);
+                                    } else if resp.lost_focus() {
+                                        self.group_rename = None;
+                                    }
+                                }
+                                // Drags engage with egui's grace (only after
+                                // real movement), so clicks stay clicks.
+                                if ui.ctx().is_being_dragged(drag_id) {
+                                    egui::DragAndDrop::set_payload(ui.ctx(), GroupPayload(gi));
+                                    Self::drag_ghost(ui, drag_id, |ui| {
+                                        let style = self.group_style(gi);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}  {}",
+                                                group_icon_glyph(style.icon.as_deref()),
+                                                name
+                                            ))
+                                            .size(15.0)
+                                            .color(self.theme.text_bright()),
+                                        );
+                                    });
+                                }
+                                // Row zones: top third inserts before the row,
+                                // middle third nests into it, bottom third
+                                // inserts after it. The highlight always
+                                // marks exactly where the drop lands.
+                                let zone_at = |p: egui::Pos2| {
+                                    Self::drop_zone(resp.rect.top(), resp.rect.height(), p.y, true)
+                                };
+                                let zone_target =
+                                    |d: usize, zone: DropZone| -> Option<(Option<usize>, usize)> {
                                         match zone {
-                                            DropZone::Before => self
-                                                .group_sibling_target(
-                                                    section, gi, d, false,
-                                                ),
-                                            DropZone::After => self
-                                                .group_sibling_target(
-                                                    section, gi, d, true,
-                                                ),
-                                            DropZone::Onto => self
-                                                .group_nest_target(
-                                                    section, gi, d,
-                                                ),
+                                            DropZone::Before => {
+                                                self.group_sibling_target(section, gi, d, false)
+                                            }
+                                            DropZone::After => {
+                                                self.group_sibling_target(section, gi, d, true)
+                                            }
+                                            DropZone::Onto => {
+                                                self.group_nest_target(section, gi, d)
+                                            }
                                         }
                                     };
-                                        // Geometry-gated like the sheet cards above:
-                                        // the tooltip ghost occludes the rows for
-                                        // hit-testing, so `dnd_*_payload` never
-                                        // fires mid-drag. Test the pointer against
-                                        // this row's own rect instead.
-                                        if let Some(p) = ui.ctx().pointer_interact_pos() {
-                                            if resp.rect.contains(p) {
-                                                if let Some(dragged) =
-                                                    egui::DragAndDrop::payload::<GroupPayload>(
-                                                        ui.ctx(),
-                                                    )
-                                                {
-                                                    let zone = zone_at(p);
-                                                    if zone_target(dragged.0, zone).is_some() {
-                                                        mark = Some((resp.rect, zone));
-                                                    }
-                                                }
-                                                if ui.ctx().input(|i| i.pointer.any_released()) {
-                                                    if let Some(dragged) =
-                                                        egui::DragAndDrop::take_payload::<
-                                                            GroupPayload,
-                                                        >(
-                                                            ui.ctx()
-                                                        )
-                                                    {
-                                                        let zone = zone_at(p);
-                                                        if let Some((np, k)) =
-                                                            zone_target(dragged.0, zone)
-                                                        {
-                                                            drop_request = Some((dragged.0, np, k));
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else if let Some(dragged) =
-                                            resp.dnd_release_payload::<GroupPayload>()
+                                // Geometry-gated like the sheet cards above:
+                                // the tooltip ghost occludes the rows for
+                                // hit-testing, so `dnd_*_payload` never
+                                // fires mid-drag. Test the pointer against
+                                // this row's own rect instead.
+                                if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                    if resp.rect.contains(p) {
+                                        if let Some(dragged) =
+                                            egui::DragAndDrop::payload::<GroupPayload>(ui.ctx())
                                         {
-                                            // No pointer position (touch release):
-                                            // fall back to nesting.
-                                            if let Some((np, k)) =
-                                                self.group_nest_target(section, gi, dragged.0)
-                                            {
-                                                drop_request = Some((dragged.0, np, k));
+                                            let zone = zone_at(p);
+                                            if zone_target(dragged.0, zone).is_some() {
+                                                mark = Some((resp.rect, zone));
                                             }
                                         }
-                                        if resp.hovered() {
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        if ui.ctx().input(|i| i.pointer.any_released()) {
+                                            if let Some(dragged) =
+                                                egui::DragAndDrop::take_payload::<GroupPayload>(
+                                                    ui.ctx(),
+                                                )
+                                            {
+                                                let zone = zone_at(p);
+                                                if let Some((np, k)) = zone_target(dragged.0, zone)
+                                                {
+                                                    drop_request = Some((dragged.0, np, k));
+                                                }
+                                            }
                                         }
                                     }
-                                    ui.add_space(8.0);
-                                }
-                                if let Some((rect, zone)) = mark {
-                                    let stroke = egui::Stroke::new(2.0_f32, self.theme.accent());
-                                    match zone {
-                                        DropZone::Before => {
-                                            ui.painter().line_segment(
-                                                [
-                                                    egui::Pos2::new(rect.left() + 6.0, rect.top()),
-                                                    egui::Pos2::new(rect.right() - 6.0, rect.top()),
-                                                ],
-                                                stroke,
-                                            );
-                                        }
-                                        DropZone::After => {
-                                            ui.painter().line_segment(
-                                                [
-                                                    egui::Pos2::new(
-                                                        rect.left() + 6.0,
-                                                        rect.bottom(),
-                                                    ),
-                                                    egui::Pos2::new(
-                                                        rect.right() - 6.0,
-                                                        rect.bottom(),
-                                                    ),
-                                                ],
-                                                stroke,
-                                            );
-                                        }
-                                        DropZone::Onto => {
-                                            ui.painter().rect_stroke(
-                                                rect.expand(1.0),
-                                                4.0,
-                                                stroke,
-                                                egui::StrokeKind::Outside,
-                                            );
-                                        }
-                                    }
-                                }
-                                ui.separator();
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!(
-                                                "{}  New from template…",
-                                                icon::SPARKLE
-                                            ))
-                                            .small()
-                                            .color(self.theme.text_dim()),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
+                                } else if let Some(dragged) =
+                                    resp.dnd_release_payload::<GroupPayload>()
                                 {
-                                    self.templates_open = true;
+                                    // No pointer position (touch release):
+                                    // fall back to nesting.
+                                    if let Some((np, k)) =
+                                        self.group_nest_target(section, gi, dragged.0)
+                                    {
+                                        drop_request = Some((dragged.0, np, k));
+                                    }
                                 }
-                                if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}  Import manuscript…",
-                                            icon::FILE_DOC
-                                        ))
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
+                        if let Some((rect, zone)) = mark {
+                            let stroke = egui::Stroke::new(2.0_f32, self.theme.accent());
+                            match zone {
+                                DropZone::Before => {
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::Pos2::new(rect.left() + 6.0, rect.top()),
+                                            egui::Pos2::new(rect.right() - 6.0, rect.top()),
+                                        ],
+                                        stroke,
+                                    );
+                                }
+                                DropZone::After => {
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::Pos2::new(rect.left() + 6.0, rect.bottom()),
+                                            egui::Pos2::new(rect.right() - 6.0, rect.bottom()),
+                                        ],
+                                        stroke,
+                                    );
+                                }
+                                DropZone::Onto => {
+                                    ui.painter().rect_stroke(
+                                        rect.expand(1.0),
+                                        4.0,
+                                        stroke,
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!("{}  New from template…", icon::SPARKLE))
                                         .small()
                                         .color(self.theme.text_dim()),
-                                    )
-                                    .frame(false),
                                 )
-                                .on_hover_text(
-                                    "Open a Word, OpenDocument, RTF, HTML or EPUB file as a sheet",
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            self.templates_open = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}  Import manuscript…",
+                                        icon::FILE_DOC
+                                    ))
+                                    .small()
+                                    .color(self.theme.text_dim()),
                                 )
-                                .clicked()
-                            {
-                                self.import_manuscript_dialog();
-                            }
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(icon::CIRCLE)
-                                            .size(9.0)
-                                            .color(Color32::from_rgb(0x4f, 0xa8, 0x64)),
-                                    );
-                                    ui.label(
-                                        RichText::new("Changes saved")
-                                            .small()
-                                            .color(self.theme.text_dim()),
-                                    );
-                                });
-                            });
+                                .frame(false),
+                            )
+                            .on_hover_text(
+                                "Open a Word, OpenDocument, RTF, HTML or EPUB file as a sheet",
+                            )
+                            .clicked()
+                        {
+                            self.import_manuscript_dialog();
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(icon::CIRCLE)
+                                    .size(9.0)
+                                    .color(Color32::from_rgb(0x4f, 0xa8, 0x64)),
+                            );
+                            ui.label(
+                                RichText::new("Changes saved")
+                                    .small()
+                                    .color(self.theme.text_dim()),
+                            );
+                        });
+                    });
                     Self::autoscroll_while_dragging(
                         ctx,
                         &scroll,
                         egui::DragAndDrop::has_payload_of_type::<GroupPayload>(ctx),
+                        &mut self.group_scroll_next,
                     );
                     if let Some((dragged, np, k)) = drop_request {
                         self.move_group(dragged, np, k);
@@ -31754,10 +31694,7 @@ impl eframe::App for WritingApp {
             .frame(egui::Frame::new().fill(self.theme.bg_sheets()))
             .show_animated_inside(
                 ui,
-                self.sheets_visible
-                    && chrome_visible
-                    && !self.zen_mode
-                    && !very_narrow_dashboard,
+                self.sheets_visible && chrome_visible && !self.zen_mode && !very_narrow_dashboard,
                 |ui| {
                     // Reserve the scrollbar lane inside the panel; otherwise
                     // the scroll area can expand the panel response by 8px
@@ -31916,7 +31853,10 @@ impl eframe::App for WritingApp {
                                                 GroupSort::Created,
                                             ] {
                                                 if ui
-                                                    .selectable_label(sort == option, option.title())
+                                                    .selectable_label(
+                                                        sort == option,
+                                                        option.title(),
+                                                    )
                                                     .clicked()
                                                 {
                                                     self.set_group_sort(g, option);
@@ -31981,17 +31921,9 @@ impl eframe::App for WritingApp {
                         visible
                             .iter()
                             .copied()
-                            .filter(|i| {
-                                self.sheets
-                                    .get(*i)
-                                    .map(|s| !s.material)
-                                    .unwrap_or(true)
-                            })
+                            .filter(|i| self.sheets.get(*i).map(|s| !s.material).unwrap_or(true))
                             .chain(visible.iter().copied().filter(|i| {
-                                self.sheets
-                                    .get(*i)
-                                    .map(|s| s.material)
-                                    .unwrap_or(false)
+                                self.sheets.get(*i).map(|s| s.material).unwrap_or(false)
                             }))
                             .collect()
                     } else {
@@ -32026,342 +31958,317 @@ impl eframe::App for WritingApp {
                     // below (true) or above it.
                     let mut mark: Option<(egui::Rect, bool)> = None;
                     let scroll_width = (ui.available_width() - 8.0).max(0.0);
-                    let scroll =
-                        ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .max_width(scroll_width)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                let mut material_header = false;
-                                for idx in display_visible.clone() {
-                                    let card = self.sheet_title_preview(idx);
-                                    let display_title = card.0.clone();
-                                    let preview = card.1.clone();
-                                    let selected = self.is_selected(idx);
-                                    let width = ui.available_width();
-                                    let (words, _) = self.sheet_metrics(idx);
-                                    let material = self
-                                        .sheets
-                                        .get(idx)
-                                        .map(|s| s.material)
-                                        .unwrap_or(false);
-                                    let favorite = self
-                                        .sheets
-                                        .get(idx)
-                                        .map(|s| s.favorite)
-                                        .unwrap_or(false);
-                                    if grouped_material && material && !material_header {
-                                        material_header = true;
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new("MATERIAL")
-                                                .size(9.2)
-                                                .strong()
-                                                .color(self.theme.text_faint()),
-                                        );
-                                        ui.add_space(2.0);
-                                    }
-                                    let reading = Self::reading_minutes(words);
-                                    let age = self
-                                        .sheets
-                                        .get(idx)
-                                        .map(|s| {
-                                            let at = s
-                                                .modified
-                                                .duration_since(UNIX_EPOCH)
-                                                .map(|d| d.as_secs())
-                                                .unwrap_or(0);
-                                            Self::snapshot_age(Self::now_secs(), at)
-                                        })
-                                        .unwrap_or_default();
-                                    let bg = if selected {
-                                        // Opaque: a translucent tint paints over whatever
-                                        // is behind it, and a second coat (selection, hover)
-                                        // doubles it into a fill the text cannot sit on.
-                                        flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
-                                    } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
-                                        self.theme.card_hover()
-                                    } else {
-                                        self.theme.bg_sheets()
-                                    };
-                                    let render_card = |ui: &mut egui::Ui| {
-                                        egui::Frame::new()
-                                            .fill(bg)
-                                            .corner_radius(10.0)
-                                            .inner_margin(egui::Margin {
-                                                left: 14,
-                                                right: 12,
-                                                top: 11,
-                                                bottom: 10,
-                                            })
-                                            .outer_margin(egui::Margin {
-                                                left: 8,
-                                                right: 8,
-                                                top: 3,
-                                                bottom: 3,
-                                            })
-                                            .show(ui, |ui| {
-                                                // The frame's own margins (14+12
-                                                // inner, 8+8 outer) come out of the
-                                                // row width. Subtracting less than
-                                                // all 42 made every card 2px wider
-                                                // than the list; over a long book
-                                                // that compounds into a wide gap
-                                                // between the list and the editor.
-                                                const CARD_CHROME: f32 = 42.0;
-                                                ui.set_min_width(width - CARD_CHROME);
-                                                ui.set_max_width(width - CARD_CHROME);
-                                                ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                                    ui.label(
-                                                        RichText::new(display_title.clone())
-                                                            .strong()
-                                                            .size(16.5)
-                                                            .color(self.theme.text_bright()),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(preview.clone())
-                                                            .size(12.5)
-                                                            .color(self.theme.text_faint()),
-                                                    );
-                                                    ui.add_space(2.0);
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new({
-                                                                let mut meta = format!(
-                                                                    "{words} words  ·  {} {reading} min",
-                                                                    icon::CLOCK
-                                                                );
-                                                                if favorite {
-                                                                    meta = format!(
-                                                                        "{} {meta}",
-                                                                        icon::STAR
-                                                                    );
-                                                                }
-                                                                if material {
-                                                                    meta.push_str(" · Material");
-                                                                }
-                                                                meta
-                                                            })
-                                                            .size(10.0)
-                                                            .color(if material {
-                                                                self.theme.accent()
-                                                            } else {
-                                                                self.theme.text_dim()
-                                                            }),
+                    let mut sheet_area = ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_width(scroll_width);
+                    if let Some(y) = self.sheet_scroll_next.take() {
+                        sheet_area = sheet_area.vertical_scroll_offset(y);
+                    }
+                    let scroll = sheet_area.show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let mut material_header = false;
+                        for idx in display_visible.clone() {
+                            let card = self.sheet_title_preview(idx);
+                            let display_title = card.0.clone();
+                            let preview = card.1.clone();
+                            let selected = self.is_selected(idx);
+                            let width = ui.available_width();
+                            let (words, _) = self.sheet_metrics(idx);
+                            let material =
+                                self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
+                            let favorite =
+                                self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
+                            if grouped_material && material && !material_header {
+                                material_header = true;
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("MATERIAL")
+                                        .size(9.2)
+                                        .strong()
+                                        .color(self.theme.text_faint()),
+                                );
+                                ui.add_space(2.0);
+                            }
+                            let reading = Self::reading_minutes(words);
+                            let age = self
+                                .sheets
+                                .get(idx)
+                                .map(|s| {
+                                    let at = s
+                                        .modified
+                                        .duration_since(UNIX_EPOCH)
+                                        .map(|d| d.as_secs())
+                                        .unwrap_or(0);
+                                    Self::snapshot_age(Self::now_secs(), at)
+                                })
+                                .unwrap_or_default();
+                            let bg = if selected {
+                                // Opaque: a translucent tint paints over whatever
+                                // is behind it, and a second coat (selection, hover)
+                                // doubles it into a fill the text cannot sit on.
+                                flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
+                            } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
+                                self.theme.card_hover()
+                            } else {
+                                self.theme.bg_sheets()
+                            };
+                            let render_card = |ui: &mut egui::Ui| {
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin {
+                                        left: 14,
+                                        right: 12,
+                                        top: 11,
+                                        bottom: 10,
+                                    })
+                                    .outer_margin(egui::Margin {
+                                        left: 8,
+                                        right: 8,
+                                        top: 3,
+                                        bottom: 3,
+                                    })
+                                    .show(ui, |ui| {
+                                        // The frame's own margins (14+12
+                                        // inner, 8+8 outer) come out of the
+                                        // row width. Subtracting less than
+                                        // all 42 made every card 2px wider
+                                        // than the list; over a long book
+                                        // that compounds into a wide gap
+                                        // between the list and the editor.
+                                        const CARD_CHROME: f32 = 42.0;
+                                        ui.set_min_width(width - CARD_CHROME);
+                                        ui.set_max_width(width - CARD_CHROME);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.label(
+                                                RichText::new(display_title.clone())
+                                                    .strong()
+                                                    .size(16.5)
+                                                    .color(self.theme.text_bright()),
+                                            );
+                                            ui.label(
+                                                RichText::new(preview.clone())
+                                                    .size(12.5)
+                                                    .color(self.theme.text_faint()),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new({
+                                                        let mut meta = format!(
+                                                            "{words} words  ·  {} {reading} min",
+                                                            icon::CLOCK
                                                         );
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                ui.label(
-                                                                    RichText::new(age.clone())
-                                                                        .size(10.0)
-                                                                        .color(
-                                                                            self.theme.text_faint(),
-                                                                        ),
-                                                                );
-                                                            },
-                                                        );
-                                                    });
-                                                });
-                                            })
-                                            .response
-                                    };
-                                    // One click-and-drag interaction for the whole card,
-                                    // so egui applies its press-then-decide grace:
-                                    // plain clicks select, real drags reorder.
-                                    let card_resp = render_card(ui);
-                                    let card_rect = card_resp.rect;
-                                    if selected {
-                                        ui.painter().rect_filled(
-                                            egui::Rect::from_min_size(
-                                                card_rect.left_top() + egui::vec2(2.0, 10.0),
-                                                egui::vec2(
-                                                    3.0,
-                                                    (card_rect.height() - 20.0).max(8.0),
-                                                ),
-                                            ),
-                                            1.5,
-                                            self.theme.accent(),
-                                        );
-                                    }
-                                    let resp = if dnd_enabled {
-                                        ui.interact(
-                                            card_rect,
-                                            egui::Id::new(("sheet-drag", idx)),
-                                            egui::Sense::click_and_drag(),
-                                        )
-                                    } else {
-                                        card_resp.interact(egui::Sense::click())
-                                    };
-                                    // Grace means is_being_dragged is only true after
-                                    // real movement, so the ghost never flashes on a
-                                    // plain click.
-                                    if dnd_enabled
-                                        && ui
-                                            .ctx()
-                                            .is_being_dragged(egui::Id::new(("sheet-drag", idx)))
-                                    {
-                                        egui::DragAndDrop::set_payload(ui.ctx(), idx);
-                                        Self::drag_ghost(
-                                            ui,
-                                            egui::Id::new(("sheet-drag", idx)),
-                                            |ui| {
-                                                render_card(ui);
-                                            },
-                                        );
-                                    }
-                                    // The card halves are the drop zones: top half
-                                    // inserts before, bottom half after. Highlight
-                                    // always marks exactly where the drop lands.
-                                    //
-                                    // Geometry-gated, not `dnd_hover_payload`-gated:
-                                    // the tooltip drag ghost covers the pointer, so
-                                    // egui hit-testing clears `contains_pointer`
-                                    // for the cards below it and those helpers never
-                                    // fire mid-drag. The pointer position plus this
-                                    // card's own rect is the same test without the
-                                    // occlusion problem.
-                                    if dnd_enabled {
-                                        let zone_at = |p: egui::Pos2| {
-                                            Self::drop_zone(
-                                                card_rect.top(),
-                                                card_rect.height(),
-                                                p.y,
-                                                false,
-                                            )
-                                        };
-                                        if let Some(p) = ui.ctx().pointer_interact_pos() {
-                                            if card_rect.contains(p) {
-                                                if let Some(dragged) =
-                                                    egui::DragAndDrop::payload::<usize>(ui.ctx())
-                                                {
-                                                    let after = zone_at(p) == DropZone::After;
-                                                    let moving =
-                                                        self.move_block(&display_visible, *dragged);
-                                                    if Self::reordered_visible(
-                                                        &visible,
-                                                        &moving,
-                                                        Some(idx),
-                                                        after,
-                                                    )
-                                                    .is_some()
-                                                    {
-                                                        mark = Some((card_rect, after));
-                                                    }
-                                                }
-                                                if ui.ctx().input(|i| i.pointer.any_released()) {
-                                                    if let Some(dragged) =
-                                                        egui::DragAndDrop::take_payload::<usize>(
-                                                            ui.ctx(),
-                                                        )
-                                                    {
-                                                        let after = zone_at(p) == DropZone::After;
-                                                        let moving =
-                                                            self.move_block(&display_visible, *dragged);
-                                                        if Self::reordered_visible(
-                                                            &visible,
-                                                            &moving,
-                                                            Some(idx),
-                                                            after,
-                                                        )
-                                                        .is_some()
-                                                        {
-                                                            drop_request =
-                                                                Some((*dragged, Some(idx), after));
+                                                        if favorite {
+                                                            meta = format!("{} {meta}", icon::STAR);
                                                         }
-                                                    }
+                                                        if material {
+                                                            meta.push_str(" · Material");
+                                                        }
+                                                        meta
+                                                    })
+                                                    .size(10.0)
+                                                    .color(if material {
+                                                        self.theme.accent()
+                                                    } else {
+                                                        self.theme.text_dim()
+                                                    }),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(age.clone())
+                                                                .size(10.0)
+                                                                .color(self.theme.text_faint()),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    })
+                                    .response
+                            };
+                            // One click-and-drag interaction for the whole card,
+                            // so egui applies its press-then-decide grace:
+                            // plain clicks select, real drags reorder.
+                            let card_resp = render_card(ui);
+                            let card_rect = card_resp.rect;
+                            if selected {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        card_rect.left_top() + egui::vec2(2.0, 10.0),
+                                        egui::vec2(3.0, (card_rect.height() - 20.0).max(8.0)),
+                                    ),
+                                    1.5,
+                                    self.theme.accent(),
+                                );
+                            }
+                            let resp = if dnd_enabled {
+                                ui.interact(
+                                    card_rect,
+                                    egui::Id::new(("sheet-drag", idx)),
+                                    egui::Sense::click_and_drag(),
+                                )
+                            } else {
+                                card_resp.interact(egui::Sense::click())
+                            };
+                            // Grace means is_being_dragged is only true after
+                            // real movement, so the ghost never flashes on a
+                            // plain click.
+                            if dnd_enabled
+                                && ui
+                                    .ctx()
+                                    .is_being_dragged(egui::Id::new(("sheet-drag", idx)))
+                            {
+                                egui::DragAndDrop::set_payload(ui.ctx(), idx);
+                                Self::drag_ghost(ui, egui::Id::new(("sheet-drag", idx)), |ui| {
+                                    render_card(ui);
+                                });
+                            }
+                            // The card halves are the drop zones: top half
+                            // inserts before, bottom half after. Highlight
+                            // always marks exactly where the drop lands.
+                            //
+                            // Geometry-gated, not `dnd_hover_payload`-gated:
+                            // the tooltip drag ghost covers the pointer, so
+                            // egui hit-testing clears `contains_pointer`
+                            // for the cards below it and those helpers never
+                            // fire mid-drag. The pointer position plus this
+                            // card's own rect is the same test without the
+                            // occlusion problem.
+                            if dnd_enabled {
+                                let zone_at = |p: egui::Pos2| {
+                                    Self::drop_zone(card_rect.top(), card_rect.height(), p.y, false)
+                                };
+                                if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                    if card_rect.contains(p) {
+                                        if let Some(dragged) =
+                                            egui::DragAndDrop::payload::<usize>(ui.ctx())
+                                        {
+                                            let after = zone_at(p) == DropZone::After;
+                                            let moving =
+                                                self.move_block(&display_visible, *dragged);
+                                            if Self::reordered_visible(
+                                                &visible,
+                                                &moving,
+                                                Some(idx),
+                                                after,
+                                            )
+                                            .is_some()
+                                            {
+                                                mark = Some((card_rect, after));
+                                            }
+                                        }
+                                        if ui.ctx().input(|i| i.pointer.any_released()) {
+                                            if let Some(dragged) =
+                                                egui::DragAndDrop::take_payload::<usize>(ui.ctx())
+                                            {
+                                                let after = zone_at(p) == DropZone::After;
+                                                let moving =
+                                                    self.move_block(&display_visible, *dragged);
+                                                if Self::reordered_visible(
+                                                    &visible,
+                                                    &moving,
+                                                    Some(idx),
+                                                    after,
+                                                )
+                                                .is_some()
+                                                {
+                                                    drop_request =
+                                                        Some((*dragged, Some(idx), after));
                                                 }
                                             }
                                         }
-                                    }
-                                    if resp.clicked() {
-                                        pick = Some(idx);
-                                        pick_extend = mods.shift;
-                                        pick_toggle = mods.command || mods.ctrl;
-                                    }
-                                    resp.context_menu(|ui| {
-                                        if !in_trash {
-                                            let is_material = self
-                                                .sheets
-                                                .get(idx)
-                                                .map(|s| s.material)
-                                                .unwrap_or(false);
-                                            if ui
-                                                .button(if is_material {
-                                                    "Mark as sheet"
-                                                } else {
-                                                    "Mark as material"
-                                                })
-                                                .clicked()
-                                            {
-                                                card_action =
-                                                    Some(CardAction::ToggleMaterial(idx));
-                                                ui.close();
-                                            }
-                                            let is_favorite = self
-                                                .sheets
-                                                .get(idx)
-                                                .map(|s| s.favorite)
-                                                .unwrap_or(false);
-                                            if ui
-                                                .button(if is_favorite {
-                                                    "Remove from favorites"
-                                                } else {
-                                                    "Add to favorites"
-                                                })
-                                                .clicked()
-                                            {
-                                                card_action =
-                                                    Some(CardAction::ToggleFavorite(idx));
-                                                ui.close();
-                                            }
-                                            if ui.button("Move to Trash").clicked() {
-                                                card_action = Some(CardAction::Delete(idx));
-                                                ui.close();
-                                            }
-                                        } else {
-                                            if ui.button("Restore").clicked() {
-                                                card_action = Some(CardAction::Restore(idx));
-                                                ui.close();
-                                            }
-                                            if ui.button("Delete forever").clicked() {
-                                                card_action = Some(CardAction::DeleteForever(idx));
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-                                    if resp.hovered() {
-                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        hovered_now = Some(SheetHover::Card(idx));
                                     }
                                 }
-                                if let Some((rect, after)) = mark {
-                                    let y = if after { rect.bottom() } else { rect.top() };
-                                    ui.painter().line_segment(
-                                        [
-                                            egui::Pos2::new(rect.left() + 6.0, y),
-                                            egui::Pos2::new(rect.right() - 6.0, y),
-                                        ],
-                                        egui::Stroke::new(2.0_f32, self.theme.accent()),
-                                    );
+                            }
+                            if resp.clicked() {
+                                pick = Some(idx);
+                                pick_extend = mods.shift;
+                                pick_toggle = mods.command || mods.ctrl;
+                            }
+                            resp.context_menu(|ui| {
+                                if !in_trash {
+                                    let is_material =
+                                        self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
+                                    if ui
+                                        .button(if is_material {
+                                            "Mark as sheet"
+                                        } else {
+                                            "Mark as material"
+                                        })
+                                        .clicked()
+                                    {
+                                        card_action = Some(CardAction::ToggleMaterial(idx));
+                                        ui.close();
+                                    }
+                                    let is_favorite =
+                                        self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
+                                    if ui
+                                        .button(if is_favorite {
+                                            "Remove from favorites"
+                                        } else {
+                                            "Add to favorites"
+                                        })
+                                        .clicked()
+                                    {
+                                        card_action = Some(CardAction::ToggleFavorite(idx));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move to Trash").clicked() {
+                                        card_action = Some(CardAction::Delete(idx));
+                                        ui.close();
+                                    }
+                                } else {
+                                    if ui.button("Restore").clicked() {
+                                        card_action = Some(CardAction::Restore(idx));
+                                        ui.close();
+                                    }
+                                    if ui.button("Delete forever").clicked() {
+                                        card_action = Some(CardAction::DeleteForever(idx));
+                                        ui.close();
+                                    }
                                 }
                             });
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                hovered_now = Some(SheetHover::Card(idx));
+                            }
+                        }
+                        if let Some((rect, after)) = mark {
+                            let y = if after { rect.bottom() } else { rect.top() };
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(rect.left() + 6.0, y),
+                                    egui::Pos2::new(rect.right() - 6.0, y),
+                                ],
+                                egui::Stroke::new(2.0_f32, self.theme.accent()),
+                            );
+                        }
+                    });
                     // Commit this frame's hover target for next frame's paint.
                     self.sheets_hover = hovered_now;
                     Self::autoscroll_while_dragging(
                         ctx,
                         &scroll,
                         egui::DragAndDrop::has_payload_of_type::<usize>(ctx),
+                        &mut self.sheet_scroll_next,
                     );
                     if let Some((dragged, over, after)) = drop_request {
                         let moving = self.move_block(&display_visible, dragged);
                         if let Some(new_visible) =
                             Self::reordered_visible(&display_visible, &moving, over, after)
                         {
-                            self.apply_sheet_order(&display_visible, &new_visible, dragged, &moving);
+                            self.apply_sheet_order(
+                                &display_visible,
+                                &new_visible,
+                                dragged,
+                                &moving,
+                            );
                         }
                     }
                     if let Some(idx) = pick {
@@ -32671,7 +32578,11 @@ impl eframe::App for WritingApp {
                     ui.painter().text(
                         screen.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Drop images, Markdown, or a project archive",
+                        if cfg!(target_arch = "wasm32") {
+                            "Open a file with Import manuscript"
+                        } else {
+                            "Drop images, Markdown, or a project archive"
+                        },
                         FontId::proportional(18.0),
                         theme.text_bright(),
                     );
@@ -33080,6 +32991,8 @@ mod tests {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -34765,6 +34678,8 @@ mod tests {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
