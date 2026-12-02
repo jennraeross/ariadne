@@ -26,6 +26,8 @@ krilla = { version = "=0.8.2", default-features = false, features = ["simple-tex
 fontdb = "=0.24.0"
 harper-core = "3.0.0"
 log = "0.4"
+# Installed fonts beyond fontdb's list: font managers, Adobe Fonts, Flatpak.
+craft-font-catalog = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc" }
 # Manuscript import (Word, OpenDocument, RTF, HTML, EPUB), from craft-libs.
 # Headless crates only: its UI layer is built on a fork of egui 0.37 and
 # cannot be mixed with this app's egui 0.31. Pinned by rev because the

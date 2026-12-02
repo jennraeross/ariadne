@@ -470,6 +470,10 @@ fn web_drops_drain() -> Vec<(String, Vec<u8>)> {
         .unwrap_or_default()
 }
 
+/// Whether the installed-font catalog contributed to the cached family list.
+static FONT_CATALOG_IN_FAMILIES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Screenshot runs need identical pixels: animations settle instantly and the
 /// caret holds still. Read once; the harness is the only thing that sets it.
 fn screenshot_deterministic() -> bool {
@@ -15743,6 +15747,18 @@ blockquote {
             .faces()
             .filter_map(|f| f.families.first().map(|(n, _)| n.clone()))
             .collect();
+        let catalog = craft_font_catalog::Catalog::global();
+        let catalog_ready = catalog.is_ready();
+        if catalog_ready {
+            let known: std::collections::HashSet<String> =
+                names.iter().map(|n| n.to_lowercase()).collect();
+            for family in catalog.families().iter() {
+                if !known.contains(&family.to_lowercase()) {
+                    names.push(family.clone());
+                }
+            }
+        }
+        FONT_CATALOG_IN_FAMILIES.store(catalog_ready, std::sync::atomic::Ordering::Relaxed);
         names.sort();
         names.dedup();
         self.cached_font_families = Some(names.clone());
@@ -15763,6 +15779,9 @@ blockquote {
         if std::env::var("ARIADNE_NO_SYSTEM_FONTS").is_ok() {
             return;
         }
+        // The suite's catalog also sees fonts fontdb misses (font managers,
+        // Adobe Fonts, Flatpak). It scans once, in the background.
+        craft_font_catalog::Catalog::global().scan_in_background();
         let (tx, rx) = std::sync::mpsc::channel();
         self.font_db_rx = Some(rx);
         std::thread::spawn(move || {
@@ -15775,6 +15794,13 @@ blockquote {
     /// Pick up a finished background font scan without blocking.
     fn poll_font_db(&mut self) -> bool {
         let mut done = false;
+        if craft_font_catalog::Catalog::global().is_ready()
+            && !FONT_CATALOG_IN_FAMILIES.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // The catalog finished after a list was cached: rebuild it.
+            self.cached_font_families = None;
+            done = true;
+        }
         if self.font_db.is_none() {
             if let Some(rx) = &self.font_db_rx {
                 if let Ok(db) = rx.try_recv() {
@@ -15833,13 +15859,30 @@ blockquote {
     /// Regular-weight system face for a family name, with its file bytes
     /// and face index. Shared by the editor and preview font loaders.
     fn query_regular_face(db: &fontdb::Database, family: &str) -> Option<(Vec<u8>, u32)> {
-        let id = db.query(&fontdb::Query {
-            families: &[fontdb::Family::Name(family)],
-            weight: fontdb::Weight::NORMAL,
-            stretch: fontdb::Stretch::Normal,
-            style: fontdb::Style::Normal,
-        })?;
-        Self::face_bytes(db, id)
+        // fontdb first: it is what the PDF path has always embedded, so the
+        // output for a font both know stays byte-identical.
+        let found = db
+            .query(&fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                weight: fontdb::Weight::NORMAL,
+                stretch: fontdb::Stretch::Normal,
+                style: fontdb::Style::Normal,
+            })
+            .and_then(|id| Self::face_bytes(db, id));
+        found.or_else(|| Self::catalog_regular_face(family))
+    }
+
+    /// A family only the suite's catalog knows: a font manager's, Adobe Fonts,
+    /// a Flatpak host's. None until the catalog has scanned, or when it has
+    /// no such family.
+    fn catalog_regular_face(family: &str) -> Option<(Vec<u8>, u32)> {
+        let catalog = craft_font_catalog::Catalog::global();
+        if !catalog.is_ready() {
+            return None;
+        }
+        let (face, _) = catalog.resolve(family, "Regular")?;
+        let data = catalog.load(&face).ok()?;
+        Some((data.bytes.to_vec(), data.index))
     }
 
     /// Whether an egui family is bound right now (set_fonts and add_font
