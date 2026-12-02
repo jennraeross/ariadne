@@ -39083,13 +39083,15 @@ mod tests {
         // (grammar, fonts, imports), and a loaded CI runner delivers that
         // wake late. Steps are free; give the worker time between them
         // instead of failing after a fixed number of frames.
-        for attempt in 0..400 {
+        // Up to ~4 s: a successful wait returns as soon as the node appears,
+        // so only a genuinely missing node pays this.
+        for attempt in 0..800 {
             harness.step();
             if harness.query_all_by_label(label).next().is_some() {
                 return;
             }
-            if attempt % 4 == 3 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+            if attempt % 2 == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
         panic!("timed out waiting for labeled node: {label}");
