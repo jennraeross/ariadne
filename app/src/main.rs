@@ -19013,15 +19013,22 @@ blockquote {
                 ..Default::default()
             },
             default_para_present: true,
-            styles: vec![
-                style("Title", "Title", &theme.title, "Body"),
-                style("Heading1", "Heading 1", &theme.h1, "Body"),
-                style("Heading2", "Heading 2", &theme.h2, "Body"),
-                style("Heading3", "Heading 3", &theme.h3, "Body"),
-                style("Body", "Body", &theme.body, "Body"),
-                style("Quote", "Quote", &theme.quote, "Body"),
-                style("Code", "Code", &theme.code, "Body"),
-            ],
+            styles: {
+                // The title opens a sheet; a page break before it would put a
+                // blank page in front of the document. Breaks between sheets
+                // are set on the paragraph instead.
+                let mut title = style("Title", "Title", &theme.title, "Body");
+                title.para.page_break_before = None;
+                vec![
+                    title,
+                    style("Heading1", "Heading 1", &theme.h1, "Body"),
+                    style("Heading2", "Heading 2", &theme.h2, "Body"),
+                    style("Heading3", "Heading 3", &theme.h3, "Body"),
+                    style("Body", "Body", &theme.body, "Body"),
+                    style("Quote", "Quote", &theme.quote, "Body"),
+                    style("Code", "Code", &theme.code, "Body"),
+                ]
+            },
             latent_styles: None,
         }
     }
@@ -19326,6 +19333,10 @@ blockquote {
     fn craft_document(&self, idxs: &[usize], theme: &ExportTheme) -> craft_wordmodel::Document {
         use craft_wordmodel::{Block as WmBlock, SectionProps};
         let mut doc = craft_wordmodel::Document::default();
+        // Default documents start with one empty paragraph; the body here is
+        // built from the sheets, and a stray one makes Word open on a blank
+        // line (or a blank page when the title also breaks).
+        doc.body.clear();
         doc.styles = std::sync::Arc::new(Self::craft_stylesheet(theme));
         doc.numbering = std::sync::Arc::new(Self::craft_numbering());
         let link_color = theme.link_color;
@@ -19337,11 +19348,10 @@ blockquote {
             let title = Self::inferred_title(&sheet.content);
             doc.body
                 .push(std::sync::Arc::new(WmBlock::Para(Self::craft_para(
-                    &title,
-                    "Title",
-                    theme,
-                    link_color,
-                    !first || theme.title.break_before,
+                    &title, "Title", theme, link_color,
+                    // A break before the very first paragraph is a blank page;
+                    // a stylesheet's break only applies between sheets.
+                    !first,
                 ))));
             first = false;
             for block in self.content_blocks(&sheet.content) {
@@ -39714,6 +39724,32 @@ mod tests {
             std::fs::write(&path, &bytes).expect("showcase writes");
             eprintln!("showcase: {} ({} bytes)", path.display(), bytes.len());
         }
+    }
+
+    #[test]
+    fn craft_docx_opens_on_the_title_without_a_break() {
+        // The Manuscript and Paperback stylesheets set `h1 { break-before:
+        // always }`; applied to the first paragraph that is a blank page in
+        // front of the document. The title must open it instead.
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.export_css = super::MANUSCRIPT_STYLE.to_string();
+        app.sheets[0].content = "# A heading\n\n## Section".to_string();
+        let docx = app.export_docx_craft_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .expect("document part");
+        assert_eq!(document.matches("pageBreakBefore").count(), 0);
+        let body = document.split("<w:body>").nth(1).unwrap_or_default();
+        assert!(
+            body.trim_start()
+                .starts_with("<w:p><w:pPr><w:pStyle w:val=\"Title\"/>"),
+            "the body opens on the title, got: {}",
+            &body[..body.len().min(160)]
+        );
     }
 
     #[test]
