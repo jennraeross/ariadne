@@ -21604,6 +21604,9 @@ blockquote {
             return 0;
         }
         if now < self.swipe_cooldown_until {
+            // Momentum after the fingers lift keeps arriving: push the cooldown
+            // out for as long as the stream continues, so one swipe toggles once.
+            self.swipe_cooldown_until = now + COOLDOWN;
             self.swipe_accum_x = 0.0;
             self.swipe_accum_y = 0.0;
             return 0;
@@ -32551,8 +32554,9 @@ impl eframe::App for WritingApp {
         self.show_preview_window(ctx);
         self.show_present_windows(ctx);
         self.show_confirm_delete(ctx);
-        // Window-wide drop hint, painted above everything else.
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        // Window-wide drop hint, painted above everything else. The browser
+        // build cannot read a dropped file, so it shows no hint at all.
+        if !cfg!(target_arch = "wasm32") && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let theme = self.theme;
             egui::Area::new(egui::Id::new("drop overlay"))
                 .order(egui::Order::Foreground)
@@ -32567,11 +32571,7 @@ impl eframe::App for WritingApp {
                     ui.painter().text(
                         screen.center(),
                         egui::Align2::CENTER_CENTER,
-                        if cfg!(target_arch = "wasm32") {
-                            "Open a file with Import manuscript"
-                        } else {
-                            "Drop images, Markdown, or a project archive"
-                        },
+                        "Drop images, Markdown, or a project archive",
                         FontId::proportional(18.0),
                         theme.text_bright(),
                     );
@@ -40144,6 +40144,98 @@ mod tests {
 
     /// Right-click a group row, pick Rename, type a name, press Enter:
     /// the group is renamed in place.
+    #[test]
+    fn sidebar_swipe_toggles_once_despite_momentum() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        let mut now = 10.0;
+
+        // A deliberate sideways swipe: three frames of the same direction.
+        let mut toggles = 0;
+        for _ in 0..3 {
+            toggles += app.swipe_step(-40.0, 1.0, now).abs();
+            now += 0.016;
+        }
+        assert_eq!(toggles, 1, "one swipe toggles once");
+
+        // The fingers lift, momentum keeps pushing the same way for a while.
+        for _ in 0..40 {
+            assert_eq!(
+                app.swipe_step(-35.0, 0.0, now),
+                0,
+                "momentum after the swipe toggled again"
+            );
+            now += 0.016;
+        }
+
+        // Let it settle, then a vertical scroll must not toggle anything.
+        now += 2.0;
+        app.swipe_step(0.0, 0.0, now);
+        for _ in 0..8 {
+            assert_eq!(
+                app.swipe_step(0.0, -40.0, now),
+                0,
+                "vertical scrolling toggled the sidebar"
+            );
+            now += 0.016;
+        }
+    }
+
+    #[test]
+    fn group_icon_submenu_pick_applies_and_closes() {
+        use egui_kittest::kittest::Queryable as _;
+        use egui_kittest::Harness;
+
+        let _storage = isolate_storage();
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
+        harness.set_size(egui::vec2(1100.0, 720.0));
+
+        let label = format!("{}  {}", icon::FOLDER, "Notes");
+        wait_for_label(&mut harness, &label);
+        let bounds = harness.get_by_label(&label).rect();
+        let at = egui::pos2(
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
+        );
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        harness.step();
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.step();
+        }
+        harness.run();
+        wait_for_label(&mut harness, "Icon");
+        harness.get_by_label("Icon").click();
+        harness.run();
+        // Pick a non-default icon; the submenu closes as the pick lands.
+        let (key, glyph, name) = super::GROUP_ICONS[2];
+        let entry = format!("{glyph}  {name}");
+        wait_for_label(&mut harness, &entry);
+        harness.get_by_label(&entry).click();
+        harness.run();
+
+        assert_eq!(
+            harness.state().group_style(0).icon.as_deref(),
+            Some(key),
+            "the pick applies to the group"
+        );
+        assert!(
+            harness.query_by_label("Icon").is_none(),
+            "the menu is closed after the pick"
+        );
+    }
+
     #[test]
     fn group_rename_menu_to_header_editor() {
         use egui_kittest::kittest::Queryable as _;
