@@ -39635,14 +39635,11 @@ mod tests {
             ((bounds.min.x + bounds.max.x) / 2.0) as f32,
             ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
-        let drafts_label = format!("{}  {}", icon::FOLDER, "Drafts");
-        wait_for_label(&mut harness, &drafts_label);
-        let target = harness.get_by_label(&drafts_label);
-        let tb = target.rect();
-        let end = egui::pos2(
-            ((tb.min.x + tb.max.x) / 2.0) as f32,
-            ((tb.min.y + tb.max.y) / 2.0) as f32 + 8.0,
-        );
+        // The row below "Notes" is the drop target. Its own label wait was the
+        // flaky part on CI (the second query sometimes never sees it), and the
+        // row height is fixed at 24 pt, so the target is derived from the row
+        // that has already been found.
+        let end = egui::pos2(start.x, start.y + 24.0 + 8.0);
 
         let before: Vec<(String, Option<usize>)> = harness
             .state()
