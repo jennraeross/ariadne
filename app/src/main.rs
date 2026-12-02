@@ -39529,6 +39529,38 @@ mod tests {
         assert!(new_doc.contains("hyperlink"), "the link is a hyperlink");
     }
 
+    /// Writes a showcase of every block kind through the craft-docx path, for
+    /// opening in Word by hand: `cargo test write_docx_showcase -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_docx_showcase() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        let id = attach_test_image(&mut app, &test_png_bytes(), "red", "png");
+        app.sheets[0].content = format!(
+            "# Ariadne DOCX showcase\n\n\
+             ## Typography\n\n\
+             A paragraph with **bold**, *italic*, `inline code` and a [link](https://example.com).\n\n\
+             ### A third-level heading\n\n\
+             > A quotation that should sit in the Quote style.\n\n\
+             - first bullet\n- second bullet\n- third bullet\n\n\
+             1. first numbered\n2. second numbered\n\n\
+             - [x] a finished task\n- [ ] an open task\n\n\
+             ```\nfn main() {{\n    println!(\"code block\");\n}}\n```\n\n\
+             ---\n\n\
+             $$E = mc^2$$\n\n\
+             | Left | Centre | Right |\n| :--- | :---: | ---: |\n| one | two | three |\n| four | five | six |\n\n\
+             ![A red square](attachment:{id})\n"
+        );
+        let bytes = app.export_docx_craft_bytes(&[0]);
+        let dir = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let path = dir.join("ariadne-craft-showcase.docx");
+        std::fs::write(&path, &bytes).expect("showcase writes");
+        eprintln!("showcase: {} ({} bytes)", path.display(), bytes.len());
+    }
+
     #[test]
     fn craft_docx_embeds_an_attached_image() {
         let _storage = isolate_storage();
