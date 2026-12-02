@@ -19193,26 +19193,20 @@ blockquote {
 
     fn export_epub_bytes(&self, idxs: &[usize]) -> Vec<u8> {
         let theme = ExportTheme::from_css(&self.export_css);
-        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-        files.push(("mimetype".to_string(), b"application/epub+zip".to_vec()));
-        const CONTAINER: &str = "<?xml version=\"1.0\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
-        files.push((
-            "META-INF/container.xml".to_string(),
-            CONTAINER.as_bytes().to_vec(),
-        ));
-        // Reader stylesheet: small built-in base plus the user's CSS, which
+        let stem = Self::export_stem(&self.sheets, idxs);
+        // Reader stylesheet: a small built-in base plus the user's CSS, which
         // wins on equal specificity because it comes last.
         const EPUB_BASE_CSS: &str = "body { font-family: Georgia, serif; line-height: 1.6; }\npre { white-space: pre-wrap; }\nblockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 1em; }\ntable { border-collapse: collapse; margin: 1em 0; width: 100%; }\nth, td { border: 1px solid #bbb; padding: 0.35em 0.55em; vertical-align: top; }\nth { background: #f4f4f4; }\nimg { max-width: 100%; }\n";
-        files.push((
-            "OEBPS/stylesheet.css".to_string(),
+
+        let mut resources: Vec<craft_epub::Resource> = vec![craft_epub::Resource::new(
+            "css",
+            "stylesheet.css",
+            "text/css",
             format!("{EPUB_BASE_CSS}\n{}", theme.raw_css).into_bytes(),
-        ));
-        let mut manifest =
-            String::from("<item id=\"css\" href=\"stylesheet.css\" media-type=\"text/css\"/>\n");
+        )];
+        let mut spine: Vec<String> = Vec::new();
+        let mut nav_items: Vec<craft_epub::NavItem> = Vec::new();
         let mut images = ImageStore::default();
-        let mut spine = String::new();
-        let mut ncx_points = String::new();
-        let mut play = 1u32;
         for (k, idx) in idxs.iter().enumerate() {
             let Some(sheet) = self.sheets.get(*idx) else {
                 continue;
@@ -19226,51 +19220,70 @@ blockquote {
                 Self::escape_xml(&title),
                 body
             );
-            let name = format!("OEBPS/chapter{k}.xhtml");
-            manifest.push_str(&format!(
-                "<item id=\"ch{k}\" href=\"chapter{k}.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+            let id = format!("ch{k}");
+            resources.push(craft_epub::Resource::new(
+                id.clone(),
+                format!("chapter{k}.xhtml"),
+                "application/xhtml+xml",
+                chapter.into_bytes(),
             ));
-            spine.push_str(&format!("<itemref idref=\"ch{k}\"/>\n"));
-            ncx_points.push_str(&format!(
-                "<navPoint id=\"np{k}\" playOrder=\"{play}\"><navLabel><text>{}</text></navLabel><content src=\"chapter{k}.xhtml\"/></navPoint>\n",
-                Self::escape_xml(&title)
-            ));
-            play += 1;
-            files.push((name, chapter.into_bytes()));
+            spine.push(id);
+            nav_items.push(craft_epub::NavItem {
+                href: format!("chapter{k}.xhtml"),
+                label: title,
+                level: 1,
+            });
         }
         for (i, img) in images.items.iter().enumerate() {
-            manifest.push_str(&format!(
-                "<item id=\"img{i}\" href=\"images/{}\" media-type=\"{}\"/>\n",
-                img.name, img.mime
-            ));
-            files.push((format!("OEBPS/images/{}", img.name), img.bytes.clone()));
+            resources.push(
+                craft_epub::Resource::new(
+                    format!("img{i}"),
+                    format!("images/{}", img.name),
+                    img.mime,
+                    img.bytes.clone(),
+                )
+                .stored(),
+            );
         }
-        let stem = Self::export_stem(&self.sheets, idxs);
-        let opf = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package version=\"2.0\" unique-identifier=\"uid\" xmlns=\"http://www.idpf.org/2007/opf\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{}</dc:title><dc:language>en</dc:language><dc:identifier id=\"uid\">ariadne-export</dc:identifier></metadata><manifest>\n{}<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n</manifest><spine toc=\"ncx\">\n{}</spine></package>",
-            Self::escape_xml(&stem),
-            manifest,
-            spine
+
+        // Stable per book: two exports of the same sheets carry the same
+        // identifier, so a reader or Calibre treats them as the same title
+        // (a random id made every export a different book).
+        let mut seed = stem.clone().into_bytes();
+        for idx in idxs {
+            seed.extend_from_slice(idx.to_string().as_bytes());
+        }
+        let digest = md5::compute(&seed);
+        let ident = format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14],
+            digest[15]
         );
-        let ncx = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ncx version=\"2005-1\" xmlns=\"http://www.daisy.org/z3986/2005/ncx/\"><head><meta name=\"dtb:uid\" content=\"ariadne-export\"/></head><docTitle><text>{}</text></docTitle><navMap>\n{}</navMap></ncx>",
-            Self::escape_xml(&stem),
-            ncx_points
-        );
-        files.push(("OEBPS/content.opf".to_string(), opf.into_bytes()));
-        files.push(("OEBPS/toc.ncx".to_string(), ncx.into_bytes()));
-        let refs: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.as_slice()))
-            .collect();
-        crate::archive::build_zip(&refs)
+        let book = craft_epub::Book {
+            metadata: craft_epub::Metadata {
+                identifier: format!("urn:uuid:{ident}"),
+                title: stem,
+                language: "en".to_string(),
+                creators: Vec::new(),
+                subjects: Vec::new(),
+                description: None,
+                modified: jiff::Timestamp::now().to_string(),
+                generator: Some("Ariadne".to_string()),
+            },
+            layout: craft_epub::Layout::Reflowable,
+            resources,
+            spine,
+            nav: craft_epub::Nav {
+                kind: craft_epub::NavKind::Toc,
+                heading: "Contents".to_string(),
+                items: nav_items,
+            },
+            ncx: true,
+        };
+        craft_epub::write(&book).unwrap_or_default()
     }
 
-    /// Load a `.css` file as the export stylesheet (style name + contents
-    /// persist in the library). Affects HTML and ePub directly; the
-    /// supported subset (colors, sizes, bold/italic, alignment, line height,
-    /// paragraph gaps, font families) also maps onto PDF, Word and RTF.
-    /// Folder holding saved `.css` styles, next to the save file.
     fn styles_dir() -> Option<PathBuf> {
         Self::library_path()?
             .parent()
@@ -36015,7 +36028,7 @@ mod tests {
         let id = attach_test_image(&mut app, &test_png_bytes(), "red", "png");
         app.sheets[0].content = format!("# A\n\n![Red](attachment:{id})\n");
         let epub = app.export_epub_bytes(&[0]);
-        let entries = parse_stored_zip(&epub).expect("valid epub");
+        let entries = parse_zip_deflate(&epub).expect("valid epub");
         let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.contains(&"OEBPS/images/img0.png"));
         let opf = entries
@@ -37757,7 +37770,7 @@ mod tests {
         assert_eq!(doc_text.matches(">Hello</w:t>").count(), 1);
         assert!(doc_text.contains("World"));
         let epub = app.export_epub_bytes(&[0]);
-        let entries = parse_stored_zip(&epub).expect("valid epub");
+        let entries = parse_zip_deflate(&epub).expect("valid epub");
         let chapter = entries
             .iter()
             .find(|(n, _)| n == "OEBPS/chapter0.xhtml")
@@ -38282,7 +38295,7 @@ mod tests {
         let html = app.export_html(&idxs);
         assert!(html.contains("h1 { color: #ff0000;"));
         let epub = app.export_epub_bytes(&idxs);
-        let entries = parse_stored_zip(&epub).expect("epub must stay valid with a style");
+        let entries = parse_zip_deflate(&epub).expect("epub must stay valid with a style");
         let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.contains(&"OEBPS/stylesheet.css"));
         let css = entries
@@ -38576,7 +38589,7 @@ mod tests {
         assert!(doc_text.contains("<w:body>") && doc_text.ends_with("</w:document>"));
         let epub = app.export_epub_bytes(&idxs);
         assert_eq!(&epub[0..2], b"PK");
-        let entries = parse_stored_zip(&epub).expect("epub must be a valid stored zip");
+        let entries = parse_zip_deflate(&epub).expect("epub must be a valid stored zip");
         // ePub requires the mimetype entry first, stored uncompressed.
         assert_eq!(entries[0].0, "mimetype");
         assert_eq!(entries[0].1, b"application/epub+zip");
@@ -39124,6 +39137,9 @@ mod tests {
             let path = dir.join(format!("ariadne-craft-{name}.docx"));
             std::fs::write(&path, &bytes).expect("showcase writes");
             eprintln!("showcase: {} ({} bytes)", path.display(), bytes.len());
+            let epub = app.export_epub_bytes(&[0]);
+            let epub_path = dir.join(format!("ariadne-craft-{name}.epub"));
+            std::fs::write(&epub_path, &epub).expect("showcase epub writes");
         }
     }
 
@@ -41763,7 +41779,22 @@ mod tests {
             app.attached_images.clone(),
         );
         assert_eq!(worker.export_docx_bytes(&idxs), ui_docx);
-        assert_eq!(worker.export_epub_bytes(&idxs), ui_epub);
+        // The EPUB writes when it was made, so compare everything except the
+        // package document and the NCX, which carry that timestamp.
+        let ui_entries = parse_zip_deflate(&ui_epub).expect("ui epub");
+        let worker_entries =
+            parse_zip_deflate(&worker.export_epub_bytes(&idxs)).expect("worker epub");
+        let names = |e: &[(String, Vec<u8>)]| e.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&worker_entries), names(&ui_entries));
+        for ((name, worker_bytes), (_, ui_bytes)) in worker_entries.iter().zip(ui_entries.iter()) {
+            if name == "OEBPS/content.opf" || name == "OEBPS/toc.ncx" {
+                continue;
+            }
+            assert_eq!(
+                worker_bytes, ui_bytes,
+                "{name} matches between ui and worker"
+            );
+        }
     }
 
     #[test]
