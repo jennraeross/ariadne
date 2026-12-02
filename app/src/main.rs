@@ -4017,6 +4017,43 @@ struct PdfFontPlan {
     images: Vec<(Vec<u8>, &'static str)>,
 }
 
+/// Glyph advances for the fonts an export actually uses, in em units, so
+/// line breaking and justification measure real text instead of guessing
+/// from a character count. Characters a font lacks fall back to its space.
+#[derive(Default)]
+struct PdfMetrics {
+    fonts: std::collections::HashMap<(String, bool, bool), PdfFontWidths>,
+}
+
+struct PdfFontWidths {
+    widths: std::collections::HashMap<char, f32>,
+    missing: f32,
+}
+
+impl PdfMetrics {
+    fn key(family: Option<&str>, bold: bool, mono: bool) -> (String, bool, bool) {
+        (WritingApp::font_key(family.unwrap_or_default()), bold, mono)
+    }
+
+    /// Width of `text` at `size` points, or None when that face was not
+    /// resolved (the caller keeps its estimate).
+    fn width(
+        &self,
+        text: &str,
+        size: f32,
+        family: Option<&str>,
+        bold: bool,
+        mono: bool,
+    ) -> Option<f32> {
+        let font = self.fonts.get(&Self::key(family, bold, mono))?;
+        let em: f32 = text
+            .chars()
+            .map(|c| font.widths.get(&c).copied().unwrap_or(font.missing))
+            .sum();
+        Some(em * size)
+    }
+}
+
 /// One laid-out PDF line: text, size, bold, color, alignment, leading,
 /// baseline y (PDF points, bottom-up), CSS family if any, the base-14 font
 /// used when no embeddable font applies, block left indent, extra first-line
@@ -16236,6 +16273,7 @@ blockquote {
         items: Vec<PdfBlock>,
         dims: (f32, f32),
         margins: [f32; 4],
+        metrics: Option<&PdfMetrics>,
     ) -> Vec<Vec<PdfPlaced>> {
         let (page_w, page_h) = dims;
         let [mt, mr, mb, ml] = margins;
@@ -16270,32 +16308,77 @@ blockquote {
                     let usable = (page_w - ml - mr - ind_l - ind_r).max(10.0);
                     // The first line is narrower when it carries a first-line indent.
                     let first_width = (usable - ind_f).max(10.0);
+                    let mono = pdf_family == PdfFamily::Mono;
+                    // Real glyph advances when the face resolved; the old
+                    // half-em-per-character guess otherwise.
+                    let measure = |line: &str, first: bool| -> f32 {
+                        if let Some(w) =
+                            metrics.and_then(|m| m.width(line, size, family.as_deref(), bold, mono))
+                        {
+                            return w;
+                        }
+                        line.chars().count() as f32 * size * 0.5
+                    };
                     let words: Vec<&str> = text.split_whitespace().collect();
                     let mut lines: Vec<(String, bool)> = Vec::new();
                     if words.is_empty() {
                         lines.push((String::new(), true));
                     } else {
+                        let hyphens = craft_text::hyphen::Limits::default();
                         let mut cur = String::new();
                         let mut first = true;
                         for w in words {
                             let width = if first { first_width } else { usable };
-                            let max_chars = ((width / (size * 0.5).max(1.0)) as usize).max(10);
                             if cur.is_empty() {
                                 cur = w.to_string();
-                            } else if cur.len() + 1 + w.len() <= max_chars {
-                                cur.push(' ');
-                                cur.push_str(w);
-                            } else {
-                                lines.push((std::mem::take(&mut cur), first));
-                                first = false;
-                                cur = w.to_string();
+                                continue;
                             }
+                            let mut candidate = String::with_capacity(cur.len() + 1 + w.len());
+                            candidate.push_str(&cur);
+                            candidate.push(' ');
+                            candidate.push_str(w);
+                            if measure(&candidate, first) <= width {
+                                cur = candidate;
+                                continue;
+                            }
+                            // The word does not fit whole: break it at a
+                            // hyphenation point when that keeps more of the
+                            // line, so justified text keeps even spacing.
+                            let mut placed = false;
+                            for bp in craft_text::hyphen::hyphen_points(w, &hyphens)
+                                .iter()
+                                .rev()
+                                .copied()
+                            {
+                                let (head, tail) = w.split_at(bp);
+                                if head.is_empty() || tail.is_empty() {
+                                    continue;
+                                }
+                                let mut broken = cur.clone();
+                                broken.push(' ');
+                                broken.push_str(head);
+                                broken.push('-');
+                                if measure(&broken, first) <= width {
+                                    lines.push((broken, first));
+                                    first = false;
+                                    cur = tail.to_string();
+                                    placed = true;
+                                    break;
+                                }
+                            }
+                            if placed {
+                                continue;
+                            }
+                            lines.push((std::mem::take(&mut cur), first));
+                            first = false;
+                            cur = w.to_string();
                         }
                         if !cur.is_empty() {
                             lines.push((cur, first));
                         }
                     }
-                    for (line, is_first) in lines {
+                    let line_count = lines.len();
+                    for (i, (line, is_first)) in lines.into_iter().enumerate() {
                         let leading = size * leading_mult;
                         if used + leading > page_h - mt - mb && !pages.last().unwrap().is_empty() {
                             pages.push(Vec::new());
@@ -16303,6 +16386,14 @@ blockquote {
                             y = page_h - mt;
                         }
                         y -= leading;
+                        // A justified paragraph's last line is flush left;
+                        // the renderer stretches only the lines still marked
+                        // justify, so this is how it knows.
+                        let align = if align == ExportAlign::Justify && i + 1 == line_count {
+                            ExportAlign::Left
+                        } else {
+                            align
+                        };
                         pages.last_mut().unwrap().push(PdfPlaced::Text((
                             line,
                             size,
@@ -16367,6 +16458,56 @@ blockquote {
         pages
     }
 
+    /// Measure the fonts this export will use, so layout can break lines on
+    /// real advances. Families that do not resolve are left out and the
+    /// layout keeps its character estimate for those lines.
+    fn pdf_metrics_for_blocks(&mut self, items: &[PdfBlock]) -> PdfMetrics {
+        use std::collections::{BTreeSet, HashMap};
+        let mut wanted: HashMap<(String, bool, bool), (String, BTreeSet<char>)> = HashMap::new();
+        for block in items {
+            let PdfBlock::Text(t) = block else { continue };
+            let authored = t.7.clone().unwrap_or_default();
+            let key = PdfMetrics::key(t.7.as_deref(), t.2, t.8 == PdfFamily::Mono);
+            wanted
+                .entry(key)
+                .or_insert_with(|| (authored, BTreeSet::new()))
+                .1
+                .extend(t.0.chars());
+        }
+        let (user_map, _) = self.attached_font_map();
+        let mut fonts: HashMap<(String, bool, bool), PdfFontWidths> = HashMap::new();
+        for ((key, bold, mono), (authored, chars)) in wanted {
+            let font = if let Some(faces) = user_map.get(&key) {
+                Self::pick_attached(faces, bold).cloned()
+            } else if !authored.trim().is_empty() {
+                self.query_system_font(&authored, bold)
+                    .or_else(|| self.query_generic_font(mono, bold))
+            } else {
+                self.query_generic_font(mono, bold)
+            };
+            let Some(font) = font else { continue };
+            let Ok(face) = ttf_parser::Face::parse(&font.bytes, font.index) else {
+                continue;
+            };
+            let upem = face.units_per_em();
+            if upem == 0 {
+                continue;
+            }
+            let upem = upem as f32;
+            let mut widths: HashMap<char, f32> = HashMap::new();
+            for c in chars {
+                if let Some(glyph) = face.glyph_index(c) {
+                    if let Some(advance) = face.glyph_hor_advance(glyph) {
+                        widths.insert(c, advance as f32 / upem);
+                    }
+                }
+            }
+            let missing = widths.get(&' ').copied().unwrap_or(0.5).max(0.2);
+            fonts.insert((key, bold, mono), PdfFontWidths { widths, missing });
+        }
+        PdfMetrics { fonts }
+    }
+
     /// Decide per-line fonts. Returns None (keep the legacy writer) when no
     /// line resolves to an embeddable font and there are no images, or when
     /// the system has no fonts at all for the generic fallback.
@@ -16392,7 +16533,6 @@ blockquote {
         }
         let mut resolved: std::collections::HashMap<(String, bool), EmbeddedFont> =
             std::collections::HashMap::new();
-        let mut any_embedded = false;
         for (fam, bold, _) in &keys {
             // User fonts are keyed case-insensitively; the system query
             // keeps the authored spelling.
@@ -16405,16 +16545,14 @@ blockquote {
                 self.query_system_font(fam, *bold)
             };
             if let Some(font) = found {
-                any_embedded = true;
                 resolved.insert((key, *bold), font);
             }
         }
-        if !any_embedded && !any_image {
-            return (None, warnings);
-        }
         // Runs without a resolvable family fall back to generic system fonts
-        // so the whole document uses one writer. If the system has no fonts
-        // at all, keep the legacy writer for the whole document instead.
+        // so the whole document uses one writer. This also covers a theme
+        // whose families are not installed here (Georgia on Linux): a
+        // substitute font keeps the Unicode the base-14 fonts lack. If the
+        // system has no fonts at all, keep the legacy writer instead.
         for (fam, bold, mono) in &keys {
             if resolved.contains_key(&(Self::font_key(fam), *bold)) {
                 continue;
@@ -16425,6 +16563,9 @@ blockquote {
                 }
                 None => return (None, warnings),
             }
+        }
+        if resolved.is_empty() && !any_image {
+            return (None, warnings);
         }
         let mut fonts: Vec<EmbeddedFont> = Vec::new();
         let mut slots: Vec<Vec<usize>> = Vec::new();
@@ -16485,8 +16626,9 @@ blockquote {
         plan: &PdfFontPlan,
         dims: (f32, f32),
         margins: [f32; 4],
+        metrics: Option<&PdfMetrics>,
     ) -> Option<Vec<u8>> {
-        Self::render_pdf_krilla_with_bg(pages, plan, dims, &[margins], None)
+        Self::render_pdf_krilla_with_bg(pages, plan, dims, &[margins], None, metrics)
     }
 
     /// Krilla writer with optional per-page solid backgrounds (presenter
@@ -16499,6 +16641,7 @@ blockquote {
         dims: (f32, f32),
         page_margins: &[[f32; 4]],
         bgs: Option<&[(u8, u8, u8)]>,
+        metrics: Option<&PdfMetrics>,
     ) -> Option<Vec<u8>> {
         let (page_w, page_h) = dims;
         let fallback = page_margins.first().copied().unwrap_or([48.0; 4]);
@@ -16560,24 +16703,62 @@ blockquote {
                             rule: Default::default(),
                         }));
                         let max_w = page_w - ml - mr;
-                        let w_est = t.0.chars().count() as f32 * t.1 * 0.5;
                         let avail = max_w - t.9 - t.11 - t.10;
-                        let x = ml
-                            + t.9
-                            + t.10
-                            + match t.4 {
-                                ExportAlign::Left | ExportAlign::Justify => 0.0,
+                        let measure = |s: &str| -> f32 {
+                            metrics
+                                .and_then(|m| {
+                                    m.width(s, t.1, t.7.as_deref(), t.2, t.8 == PdfFamily::Mono)
+                                })
+                                .unwrap_or_else(|| s.chars().count() as f32 * t.1 * 0.5)
+                        };
+                        let mut x = ml + t.9 + t.10;
+                        if t.4 == ExportAlign::Justify {
+                            // Stretch the spaces so the line fills the measure.
+                            // The layout marks a justified paragraph's last
+                            // line as Left, so only the others arrive here.
+                            let words: Vec<&str> =
+                                t.0.split(' ').filter(|w| !w.is_empty()).collect();
+                            if words.len() > 1 {
+                                let words_w: f32 = words.iter().map(|w| measure(w)).sum();
+                                let extra = ((avail - words_w) / (words.len() - 1) as f32).max(0.0);
+                                for word in &words {
+                                    surface.draw_text(
+                                        krilla::geom::Point::from_xy(x, page_h - t.6),
+                                        font.clone(),
+                                        t.1,
+                                        word,
+                                        false,
+                                        krilla::text::TextDirection::Auto,
+                                    );
+                                    x += measure(word) + extra;
+                                }
+                            } else {
+                                surface.draw_text(
+                                    krilla::geom::Point::from_xy(x, page_h - t.6),
+                                    font.clone(),
+                                    t.1,
+                                    &t.0,
+                                    false,
+                                    krilla::text::TextDirection::Auto,
+                                );
+                            }
+                        } else {
+                            let w_est = measure(&t.0);
+                            x += match t.4 {
+                                ExportAlign::Left => 0.0,
                                 ExportAlign::Center => ((avail - w_est) / 2.0).max(0.0),
                                 ExportAlign::Right => (avail - w_est).max(0.0),
+                                ExportAlign::Justify => 0.0,
                             };
-                        surface.draw_text(
-                            krilla::geom::Point::from_xy(x, page_h - t.6),
-                            font.clone(),
-                            t.1,
-                            &t.0,
-                            false,
-                            krilla::text::TextDirection::Auto,
-                        );
+                            surface.draw_text(
+                                krilla::geom::Point::from_xy(x, page_h - t.6),
+                                font.clone(),
+                                t.1,
+                                &t.0,
+                                false,
+                                krilla::text::TextDirection::Auto,
+                            );
+                        }
                     }
                     PdfPlaced::Image(img) => {
                         let krilla_img = kimages.get(*islot)?.clone();
@@ -16753,11 +16934,12 @@ blockquote {
             theme.page_margin(2).unwrap_or(Self::PDF_MARGIN),
             theme.page_margin(3).unwrap_or(Self::PDF_MARGIN),
         ];
-        let pages = Self::layout_pdf_pages(items, dims, margins);
+        let metrics = self.pdf_metrics_for_blocks(&items);
+        let pages = Self::layout_pdf_pages(items, dims, margins, Some(&metrics));
         let (plan, mut plan_warnings) = self.plan_pdf_fonts(&pages);
         warnings.append(&mut plan_warnings);
         let bytes = match plan {
-            Some(plan) => Self::render_pdf_krilla(&pages, &plan, dims, margins)
+            Some(plan) => Self::render_pdf_krilla(&pages, &plan, dims, margins, Some(&metrics))
                 .unwrap_or_else(|| Self::render_pdf_legacy(&pages, dims, margins)),
             None => Self::render_pdf_legacy(&pages, dims, margins),
         };
@@ -17200,7 +17382,7 @@ blockquote {
                     } else {
                         [mt, half + pad, mb, ml]
                     };
-                    let text_pages = Self::layout_pdf_pages(items, dims, text_margins);
+                    let text_pages = Self::layout_pdf_pages(items, dims, text_margins, None);
                     if text_pages.len() != 1 {
                         // Text alone overflows the column: fall back to
                         // sequential pages rather than hiding content.
@@ -17211,7 +17393,7 @@ blockquote {
                         all_pages.extend(text_pages);
                         let img_blocks: Vec<PdfBlock> =
                             slide_imgs.into_iter().map(PdfBlock::Image).collect();
-                        let img_pages = Self::layout_pdf_pages(img_blocks, dims, MARGINS);
+                        let img_pages = Self::layout_pdf_pages(img_blocks, dims, MARGINS, None);
                         for _ in &img_pages {
                             all_bgs.push(bg_rgb);
                             all_margins.push(MARGINS);
@@ -17257,7 +17439,7 @@ blockquote {
                     for img in slide_imgs {
                         items.push(PdfBlock::Image(img));
                     }
-                    let pages = Self::layout_pdf_pages(items, dims, MARGINS);
+                    let pages = Self::layout_pdf_pages(items, dims, MARGINS, None);
                     for _ in &pages {
                         all_bgs.push(bg_rgb);
                         all_margins.push(MARGINS);
@@ -17275,6 +17457,7 @@ blockquote {
                 dims,
                 &all_margins,
                 Some(&all_bgs),
+                None,
             )
             .unwrap_or_else(|| {
                 Self::render_pdf_legacy_with_bg(&all_pages, dims, &all_margins, Some(&all_bgs))
@@ -35775,6 +35958,140 @@ mod tests {
         assert_eq!(t.page_margin(0), None);
     }
 
+    /// Layout measures real advances when a face resolved: three narrow
+    /// glyphs must not be guessed as half an em each.
+    #[test]
+    fn pdf_layout_breaks_on_measured_advances() {
+        use crate::{PdfBlock, PdfFontWidths, PdfMetrics};
+        use std::collections::HashMap;
+        let widths = HashMap::from([('i', 0.25f32)]);
+        let metrics = PdfMetrics {
+            fonts: HashMap::from([(
+                ("test".to_string(), false, false),
+                PdfFontWidths {
+                    widths,
+                    missing: 0.5,
+                },
+            )]),
+        };
+        // "iii iii" is 0.25×3 + 0.5 + 0.25×3 = 2.0 em = 20 pt at 10 pt.
+        assert_eq!(
+            metrics.width("iii iii", 10.0, Some("Test"), false, false),
+            Some(20.0)
+        );
+        let item = PdfBlock::Text((
+            "iii iii".to_string(),
+            10.0,
+            false,
+            None,
+            ExportAlign::Left,
+            1.2,
+            0.0,
+            Some("Test".to_string()),
+            PdfFamily::Serif,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            false,
+        ));
+        // 28 pt of usable width fits the 20 pt line; the old 0.5-em guess
+        // called it 35 pt and wrapped.
+        let pages =
+            WritingApp::layout_pdf_pages(vec![item], (48.0, 200.0), [10.0; 4], Some(&metrics));
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].len(), 1, "one measured line, not two guesses");
+    }
+
+    /// A word that does not fit is broken at a hyphenation point instead of
+    /// moving whole to the next line.
+    #[test]
+    fn pdf_layout_hyphenates_a_long_word() {
+        use crate::{PdfBlock, PdfFontWidths, PdfMetrics, PdfPlaced};
+        use std::collections::HashMap;
+        let metrics = PdfMetrics {
+            fonts: HashMap::from([(
+                ("test".to_string(), false, false),
+                PdfFontWidths {
+                    widths: HashMap::new(),
+                    missing: 0.5,
+                },
+            )]),
+        };
+        let item = PdfBlock::Text((
+            "x hyphenation".to_string(),
+            10.0,
+            false,
+            None,
+            ExportAlign::Left,
+            1.2,
+            0.0,
+            Some("Test".to_string()),
+            PdfFamily::Serif,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            false,
+        ));
+        // 30 pt fits six half-em characters: "x hy-" (5) but not
+        // "x hyphen-" (9).
+        let pages =
+            WritingApp::layout_pdf_pages(vec![item], (50.0, 200.0), [10.0; 4], Some(&metrics));
+        let first = pages[0]
+            .iter()
+            .find_map(|p| match p {
+                PdfPlaced::Text(t) => Some(t.0.clone()),
+                PdfPlaced::Image(_) => None,
+            })
+            .expect("a line");
+        assert!(
+            first.ends_with('-'),
+            "broken word keeps its hyphen: {first:?}"
+        );
+    }
+
+    /// In a justified paragraph every line but the last keeps Justify (the
+    /// renderer stretches those); the last is marked Left so it sits flush.
+    #[test]
+    fn pdf_justify_marks_only_the_last_line_left() {
+        use crate::{PdfBlock, PdfLine, PdfPlaced};
+        let text = "one two three four five six seven eight nine ten".to_string();
+        let item = PdfBlock::Text((
+            text,
+            10.0,
+            false,
+            None,
+            ExportAlign::Justify,
+            1.2,
+            0.0,
+            None,
+            PdfFamily::Serif,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            false,
+        ));
+        let pages = WritingApp::layout_pdf_pages(vec![item], (120.0, 400.0), [10.0; 4], None);
+        let lines: Vec<&PdfLine> = pages[0]
+            .iter()
+            .filter_map(|p| match p {
+                PdfPlaced::Text(t) => Some(t),
+                PdfPlaced::Image(_) => None,
+            })
+            .collect();
+        assert!(lines.len() > 1, "the text must wrap");
+        for line in &lines[..lines.len() - 1] {
+            assert_eq!(line.4, ExportAlign::Justify, "body lines stay justified");
+        }
+        assert_eq!(
+            lines.last().expect("a line").4,
+            ExportAlign::Left,
+            "the last line is flush left"
+        );
+    }
+
     #[test]
     fn page_geometry_reaches_pdf_docx_rtf() {
         let _storage = isolate_storage();
@@ -39413,6 +39730,40 @@ mod tests {
         panic!("timed out waiting for labeled node: {label}");
     }
 
+    /// Not part of the gate: the suite runs without system fonts, so this
+    /// checks the embedding path (and writes a PDF to look at) only when run
+    /// by hand: `cargo test pdf_with_system_fonts -- --ignored`.
+    #[test]
+    #[ignore]
+    fn pdf_with_system_fonts() {
+        let _storage = isolate_storage();
+        std::env::remove_var("ARIADNE_NO_SYSTEM_FONTS");
+        let mut app = sample_app();
+        // Load the system fonts synchronously: a background scan would
+        // still be running and the exporter would keep the legacy path.
+        app.font_db = None;
+        app.font_db_rx = None;
+        app.export_css = super::PAPERBACK_STYLE.to_string();
+        app.sheets[0].content = format!(
+            "# Justified\n\n{}\n",
+            "The quick brown fox jumps over the lazy dog, and the paragraph keeps \
+             going so that several full lines have to be broken and justified across \
+             the measure. Typography rewards patience: a line with narrow letters \
+             needs different breaks from one with wide capitals, and only measured \
+             advances can tell the difference."
+        );
+        let (pdf, warnings) = app.export_pdf_bytes(&[0]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let path = std::env::temp_dir().join("ariadne-pdf-fonts.pdf");
+        std::fs::write(&path, &pdf).expect("write pdf");
+        assert!(pdf.len() > 5_000, "embedded fonts make a real PDF");
+        eprintln!(
+            "pdf: {} ({} bytes, {warnings:?})",
+            path.display(),
+            pdf.len()
+        );
+    }
+
     /// The corpus gate for the switch: both writers must keep the same words,
     /// so flipping the flag cannot lose content. Links are the intended
     /// Writes a showcase of every block kind through the craft-docx path, for
@@ -39458,6 +39809,9 @@ mod tests {
             let epub = app.export_epub_bytes(&[0]);
             let epub_path = dir.join(format!("ariadne-craft-{name}.epub"));
             std::fs::write(&epub_path, &epub).expect("showcase epub writes");
+            let (pdf, _) = app.export_pdf_bytes(&[0]);
+            let pdf_path = dir.join(format!("ariadne-craft-{name}.pdf"));
+            std::fs::write(&pdf_path, &pdf).expect("showcase pdf writes");
         }
     }
 
