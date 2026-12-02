@@ -152,7 +152,7 @@ pub struct Checker {
 }
 
 impl Checker {
-    pub fn new(custom_words: &BTreeSet<String>) -> Self {
+    pub fn new(custom_words: &BTreeSet<String>, dialect: Dialect) -> Self {
         let mut custom = MutableDictionary::new();
         for w in custom_words {
             custom.append_word_str(w, DictWordMetadata::default());
@@ -161,7 +161,7 @@ impl Checker {
         merged.add_dictionary(FstDictionary::curated());
         merged.add_dictionary(Arc::new(custom));
         let dictionary = Arc::new(merged);
-        let linter = LintGroup::new_curated(dictionary.clone(), Dialect::American);
+        let linter = LintGroup::new_curated(dictionary.clone(), dialect);
         Self { dictionary, linter }
     }
 
@@ -221,7 +221,7 @@ mod tests {
     use super::*;
 
     fn check(text: &str) -> Vec<Issue> {
-        let mut checker = Checker::new(&BTreeSet::new());
+        let mut checker = Checker::new(&BTreeSet::new(), Dialect::American);
         checker.lint(text, &std::collections::HashSet::new())
     }
 
@@ -276,7 +276,7 @@ mod tests {
             .any(|i| i.kind == IssueKind::Spelling && i.covered == "Royleance"));
         let mut words = BTreeSet::new();
         words.insert("Royleance".to_string());
-        let mut checker = Checker::new(&words);
+        let mut checker = Checker::new(&words, Dialect::American);
         assert!(!check_with(&mut checker, text)
             .iter()
             .any(|i| i.covered == "Royleance"));
@@ -346,7 +346,7 @@ mod tests {
         let first = &issues[0];
         let mut ignored = std::collections::HashSet::new();
         ignored.insert((first.message.clone(), first.covered.clone()));
-        let mut checker = Checker::new(&BTreeSet::new());
+        let mut checker = Checker::new(&BTreeSet::new(), Dialect::American);
         let again = checker.lint("Teh quick brown fox.\n", &ignored);
         assert!(!again
             .iter()

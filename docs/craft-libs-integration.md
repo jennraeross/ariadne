@@ -24,7 +24,7 @@ Everything below is egui-free.
 | 1 | **Manuscript import** — drop a `.docx`, `.doc`, `.odt`, `.rtf`, `.html`, `.epub` and get a sheet | `craft-docx`, `craft-doc-binary`, `craft-odf[text]`, `craft-rtf[doc]`, `craft-html[flow]`, `craft-epub`, `craft-markdown`, `craft-flow`, `craft-wordmodel` | **in progress** |
 | 2 | **DOCX export that Word understands** — real Heading styles, numbered lists, clickable links, OMML equations, document properties | `craft-docx`, `craft-flow`, `craft-wordmodel`, `craft-math` | done (2026-12-02) |
 | 3 | **EPUB 3 export** — nav document, metadata, cover, per-chapter XHTML | `craft-epub` | done (2026-12-02) |
-| 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | todo |
+| 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | in progress (dialect done) |
 | 5 | **Real RTF tables** instead of space-aligned columns | `craft-rtf[doc]` | todo |
 | 6 | **Present → PPTX** — masters, layouts, notes rather than hand-built slides | `craft-pptx` | todo |
 | 7 | **Dialogs that don't freeze the window** on slow mounts | `craft-dialogs` (no `ui`) | done (2026-12-01) |
@@ -214,3 +214,6 @@ resetting, and settings survive upgrades through migrations.
   switched to `craft-epub`; author, eBook language and cover settings.
 - 2026-12-02: equations keep their LaTeX — DOCX gets an OMML tree, HTML/EPUB
   get MathML, PDF keeps the readable linear form.
+- 2026-12-02: spelling variety (American, British, Canadian, Australian,
+  Indian) in Settings › Checking; Harper was built for American only. Other
+  languages and hyphenation wait on `craft-proof`.

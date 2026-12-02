@@ -1760,6 +1760,9 @@ struct SavedLibrary {
     /// lowercased keyword text.
     #[serde(default)]
     keyword_styles: std::collections::HashMap<String, KeywordStyle>,
+    /// English spelling variety the checker uses. Absent: American.
+    #[serde(default)]
+    spell_dialect: SpellDialect,
     /// Custom dictionary additions, synced across devices via the union
     /// merge below (either side may add words independently).
     #[serde(default)]
@@ -2817,6 +2820,48 @@ struct UpdateState {
     auto_attempted: bool,
 }
 
+/// English spelling variety the checker uses. Stored by name so the save
+/// file stays readable and adding one never renumbers the rest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+enum SpellDialect {
+    #[default]
+    American,
+    British,
+    Canadian,
+    Australian,
+    Indian,
+}
+
+impl SpellDialect {
+    const ALL: [SpellDialect; 5] = [
+        SpellDialect::American,
+        SpellDialect::British,
+        SpellDialect::Canadian,
+        SpellDialect::Australian,
+        SpellDialect::Indian,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SpellDialect::American => "American",
+            SpellDialect::British => "British",
+            SpellDialect::Canadian => "Canadian",
+            SpellDialect::Australian => "Australian",
+            SpellDialect::Indian => "Indian",
+        }
+    }
+
+    fn harper(self) -> harper_core::Dialect {
+        match self {
+            SpellDialect::American => harper_core::Dialect::American,
+            SpellDialect::British => harper_core::Dialect::British,
+            SpellDialect::Canadian => harper_core::Dialect::Canadian,
+            SpellDialect::Australian => harper_core::Dialect::Australian,
+            SpellDialect::Indian => harper_core::Dialect::Indian,
+        }
+    }
+}
+
 /// Grammar checking session: a background Harper worker over the
 /// effective custom dictionary, plus a per-sheet lint cache keyed by
 /// content hash so idle frames cost nothing.
@@ -2828,6 +2873,8 @@ struct GrammarState {
     ignored: std::collections::HashSet<(String, String)>,
     /// Master toggle (persisted).
     enabled: bool,
+    /// English variety the checker accepts (persisted).
+    dialect: SpellDialect,
     /// Custom dictionary additions (persisted + synced).
     dict_adds: std::collections::BTreeSet<String>,
     /// Custom dictionary removals; beats additions on both sides.
@@ -2867,6 +2914,7 @@ struct LintJob {
     sheet: usize,
     hash: u64,
     generation: u64,
+    dialect: SpellDialect,
     text: String,
     words: std::collections::BTreeSet<String>,
     ignored: std::collections::HashSet<(String, String)>,
@@ -4576,6 +4624,7 @@ impl WritingApp {
             app.group_styles = saved.group_styles;
             app.keyword_styles = saved.keyword_styles;
             app.grammar.enabled = saved.grammar_enabled;
+            app.grammar.dialect = saved.spell_dialect;
             app.typewriter = saved.typewriter;
             app.focus_mode = saved.focus_mode;
             app.focus_scope = saved.focus_scope;
@@ -7491,6 +7540,7 @@ blockquote {
             sheet: sel,
             hash,
             generation: grammar.generation,
+            dialect: grammar.dialect,
             text: sheet.content.clone(),
             words: grammar::effective_words(&adds, &removes),
             ignored: grammar.ignored.clone(),
@@ -7513,13 +7563,15 @@ blockquote {
     ) {
         let mut checker: Option<grammar::Checker> = None;
         let mut built_for: u64 = 0;
+        let mut built_dialect = SpellDialect::American;
         while let Ok(job) = jobs.recv() {
             let fingerprint = grammar::dictionary_fingerprint(&job.words);
             let active = match checker.as_mut() {
-                Some(c) if built_for == fingerprint => c,
+                Some(c) if built_for == fingerprint && built_dialect == job.dialect => c,
                 _ => {
-                    checker = Some(grammar::Checker::new(&job.words));
+                    checker = Some(grammar::Checker::new(&job.words, job.dialect.harper()));
                     built_for = fingerprint;
+                    built_dialect = job.dialect;
                     checker.as_mut().expect("just built")
                 }
             };
@@ -7554,7 +7606,7 @@ blockquote {
         let adds: Vec<String> = grammar.dict_adds.iter().cloned().collect();
         let removes: Vec<String> = grammar.dict_removes.iter().cloned().collect();
         let words = grammar::effective_words(&adds, &removes);
-        let mut checker = grammar::Checker::new(&words);
+        let mut checker = grammar::Checker::new(&words, grammar.dialect.harper());
         let issues = checker.lint(&sheet.content, &grammar.ignored);
         grammar.cache.insert(sel, CachedLint { hash, issues });
     }
@@ -7607,7 +7659,7 @@ blockquote {
         let adds: Vec<String> = grammar.dict_adds.iter().cloned().collect();
         let removes: Vec<String> = grammar.dict_removes.iter().cloned().collect();
         let words = grammar::effective_words(&adds, &removes);
-        let mut checker = grammar::Checker::new(&words);
+        let mut checker = grammar::Checker::new(&words, grammar.dialect.harper());
         let issues = checker.lint(&sheet.content, &grammar.ignored);
         grammar.cache.insert(sel, CachedLint { hash, issues });
         grammar.pending.remove(&sel);
@@ -9600,6 +9652,7 @@ blockquote {
             selected_sheets_ids: Vec::new(),
             icloud_dir: None,
             grammar_enabled: self.grammar.enabled,
+            spell_dialect: self.grammar.dialect,
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -9887,6 +9940,7 @@ blockquote {
             selected_sheets_ids,
             icloud_dir: None,
             grammar_enabled: self.grammar.enabled,
+            spell_dialect: self.grammar.dialect,
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -10132,6 +10186,7 @@ blockquote {
             selected_sheets_ids,
             icloud_dir: anchor,
             grammar_enabled: self.grammar.enabled,
+            spell_dialect: self.grammar.dialect,
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -10208,6 +10263,7 @@ blockquote {
                     selected_sheets_ids: Vec::new(),
                     icloud_dir: None,
                     grammar_enabled: true,
+                    spell_dialect: crate::SpellDialect::American,
                     typewriter: false,
                     focus_mode: false,
                     focus_scope: FocusScope::default(),
@@ -10390,6 +10446,7 @@ blockquote {
             selected_sheets_ids: Vec::new(),
             icloud_dir: None,
             grammar_enabled: true,
+            spell_dialect: crate::SpellDialect::American,
             typewriter: false,
             focus_mode: false,
             focus_scope: store.focus_scope,
@@ -10570,6 +10627,7 @@ blockquote {
             selected_sheets_ids: Vec::new(),
             icloud_dir: None,
             grammar_enabled: true,
+            spell_dialect: crate::SpellDialect::American,
             typewriter: false,
             focus_mode: false,
             focus_scope: istore.focus_scope,
@@ -19973,6 +20031,7 @@ blockquote {
             selected_sheets_ids,
             icloud_dir: None,
             grammar_enabled: self.grammar.enabled,
+            spell_dialect: self.grammar.dialect,
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             focus_scope: self.focus_scope,
@@ -24482,6 +24541,25 @@ blockquote {
                     self.grammar.generation += 1;
                     self.save_library();
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Spelling variety:");
+                    egui::ComboBox::from_id_salt("spell dialect")
+                        .selected_text(self.grammar.dialect.label())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for d in SpellDialect::ALL {
+                                let picked = self.grammar.dialect == d;
+                                if ui.selectable_label(picked, d.label()).clicked() && !picked {
+                                    self.grammar.dialect = d;
+                                    // Every cached issue was decided under the
+                                    // old variety, and in-flight work too.
+                                    self.grammar.cache.clear();
+                                    self.grammar.generation += 1;
+                                    self.save_library();
+                                }
+                            }
+                        });
+                });
                 ui.horizontal(|ui| {
                     ui.label(format!(
                         "Dictionary: {} word{}",
@@ -34141,6 +34219,7 @@ mod tests {
             selected_sheets_ids: Vec::new(),
             icloud_dir: None,
             grammar_enabled: true,
+            spell_dialect: crate::SpellDialect::American,
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
@@ -39470,6 +39549,42 @@ mod tests {
     /// The sheet's LaTeX survives parsing, and the exports use it: Word gets
     /// a real fraction, HTML/EPUB get MathML, while the readable text stays
     /// for PDF and Markdown.
+    /// The variety decides which spelling is the odd one out, and the
+    /// setting round-trips by name.
+    #[test]
+    fn dialect_changes_which_spellings_are_flagged() {
+        use std::collections::BTreeSet;
+        let words = BTreeSet::new();
+        let text = "The colour of the theater is grey.";
+        let flagged = |dialect| {
+            let mut checker = grammar::Checker::new(&words, dialect);
+            checker
+                .lint(text, &std::collections::HashSet::new())
+                .into_iter()
+                .map(|i| i.covered)
+                .collect::<Vec<_>>()
+        };
+        let us = flagged(harper_core::Dialect::American);
+        assert!(us.contains(&"colour".to_string()), "US flags colour");
+        assert!(us.contains(&"grey".to_string()), "US flags grey");
+        assert!(!us.contains(&"theater".to_string()), "US accepts theater");
+        let gb = flagged(harper_core::Dialect::British);
+        assert!(gb.contains(&"theater".to_string()), "GB flags theater");
+        assert!(!gb.contains(&"colour".to_string()), "GB accepts colour");
+        assert!(!gb.contains(&"grey".to_string()), "GB accepts grey");
+
+        let json = serde_json::to_string(&crate::SpellDialect::British).expect("serialises");
+        assert_eq!(json, "\"British\"");
+        assert_eq!(
+            serde_json::from_str::<crate::SpellDialect>(&json).expect("reads"),
+            crate::SpellDialect::British
+        );
+        assert_eq!(
+            crate::SpellDialect::default(),
+            crate::SpellDialect::American
+        );
+    }
+
     #[test]
     fn equations_keep_their_latex_for_word_and_mathml() {
         let _storage = isolate_storage();
@@ -40055,6 +40170,7 @@ mod tests {
             selected_sheets_ids: Vec::new(),
             icloud_dir: None,
             grammar_enabled: true,
+            spell_dialect: crate::SpellDialect::American,
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
@@ -40383,6 +40499,7 @@ mod tests {
             selected_sheets_ids: Vec::new(),
             icloud_dir: None,
             grammar_enabled: true,
+            spell_dialect: crate::SpellDialect::American,
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
@@ -40544,6 +40661,7 @@ mod tests {
             sheet_order: Vec::new(),
             icloud_dir: None,
             grammar_enabled: true,
+            spell_dialect: crate::SpellDialect::American,
             typewriter: false,
             focus_mode: false,
             focus_scope: FocusScope::default(),
