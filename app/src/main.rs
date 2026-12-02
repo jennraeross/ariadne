@@ -399,6 +399,35 @@ enum SidebarSelection {
     Sheet(usize),
 }
 
+/// A picker whose answer comes back on a later frame.
+#[cfg(feature = "dialogs")]
+enum PendingDialog {
+    ImportManuscript,
+    AttachFont,
+    ImportArchive,
+    ImportTheme,
+    ImportStyle,
+    SavePresentation {
+        bytes: Vec<u8>,
+        label: String,
+        warnings: Vec<String>,
+    },
+    SaveArchive {
+        bytes: Vec<u8>,
+    },
+    SaveExport {
+        bytes: Vec<u8>,
+        fmt: ExportFormat,
+        count: usize,
+        noun: String,
+        warnings: Vec<String>,
+    },
+    SaveTheme {
+        json: String,
+        name: String,
+    },
+}
+
 /// What one dropped file turned out to be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum DroppedKind {
@@ -2578,6 +2607,10 @@ struct WritingApp {
     /// ScrollArea on the next frame (`State` has no public setter in 0.37).
     group_scroll_next: Option<f32>,
     sheet_scroll_next: Option<f32>,
+    /// Native pickers that never block the frame: requests are queued and
+    /// answers arrive through `take_answers` (craft-dialogs).
+    #[cfg(feature = "dialogs")]
+    dialogs: craft_dialogs::Dialogs<PendingDialog>,
     /// Deleted sheet/group UUIDs with their sections. Saved split by
     /// section into each store file. Session-persisted via save/load.
     tombstones: Vec<Tombstone>,
@@ -4168,6 +4201,11 @@ impl MergeReport {
 impl WritingApp {
     fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
         load_desktop_theme();
+        #[cfg(feature = "dialogs")]
+        let dialogs = {
+            let ctx = cc.egui_ctx.clone();
+            craft_dialogs::Dialogs::new(craft_dialogs::Wake::new(move || ctx.request_repaint()))
+        };
         let mut fonts = egui::FontDefinitions::default();
         icons::add_to_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
@@ -4386,6 +4424,8 @@ impl WritingApp {
             caret_key: (usize::MAX, usize::MAX),
             group_scroll_next: None,
             sheet_scroll_next: None,
+            #[cfg(feature = "dialogs")]
+            dialogs,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -14720,6 +14760,124 @@ blockquote {
         self.save_library();
     }
 
+    /// Answers from the native pickers, applied on the frame they arrive.
+    #[cfg(feature = "dialogs")]
+    fn pump_dialogs(&mut self) {
+        for (then, answer) in self.dialogs.take_answers() {
+            match answer {
+                craft_dialogs::Answer::Paths(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.finish_dialog(then, path);
+                    }
+                }
+                craft_dialogs::Answer::Saved { path, .. } => self.finish_dialog(then, path),
+                craft_dialogs::Answer::Cancelled => self.status = "Cancelled".to_string(),
+                craft_dialogs::Answer::Unavailable(why) => {
+                    self.status = format!("Could not show the file picker: {why}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The work a picker's answer starts, on the frame it arrives.
+    #[cfg(feature = "dialogs")]
+    fn finish_dialog(&mut self, then: PendingDialog, path: std::path::PathBuf) {
+        match then {
+            PendingDialog::ImportManuscript => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Imported".to_string());
+                match std::fs::read(&path) {
+                    Ok(bytes) => match import::sniff(&name, &bytes) {
+                        Some(format) => {
+                            self.import_manuscript(&name, &bytes, format);
+                        }
+                        None => self.status = format!("Unsupported file: {name}"),
+                    },
+                    Err(e) => self.status = format!("Could not read {}: {e}", path.display()),
+                }
+            }
+            PendingDialog::AttachFont => {
+                let location = path.to_string_lossy().to_string();
+                match Self::probe_font_file(&location) {
+                    Some((family, _)) => {
+                        if !self.attached_fonts.contains(&location) {
+                            self.attached_fonts.push(location);
+                        }
+                        self.status = format!("Attached font {family}");
+                        self.save_library();
+                    }
+                    None => {
+                        self.status = format!(
+                            "Could not read a font from {}",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| location.clone())
+                        )
+                    }
+                }
+            }
+            PendingDialog::ImportArchive => match std::fs::read(&path) {
+                Ok(bytes) => {
+                    if let Err(e) = self.import_project_archive_bytes(&bytes) {
+                        self.status = format!("Archive import failed: {e}");
+                    }
+                }
+                Err(e) => self.status = format!("Could not read the archive: {e}"),
+            },
+            PendingDialog::ImportTheme => match std::fs::read_to_string(&path) {
+                Err(e) => self.status = format!("Could not read the theme file ({e})"),
+                Ok(text) => match custom_theme::import_json(&text) {
+                    Err(msg) => self.status = format!("Could not import the theme: {msg}"),
+                    Ok(mut t) => {
+                        t.name = self.unused_custom_name(&t.name, None);
+                        let name = t.name.clone();
+                        let id = t.id.clone();
+                        self.custom_themes.push(t);
+                        self.active_custom = Some(id);
+                        self.save_custom_themes();
+                        self.status = format!("Imported {name}");
+                    }
+                },
+            },
+            PendingDialog::ImportStyle => self.import_style_file(&path),
+            PendingDialog::SavePresentation {
+                bytes,
+                label,
+                warnings,
+            } => match std::fs::write(&path, &bytes) {
+                Ok(()) => {
+                    self.status = format!("Exported presentation ({label}) to {}", path.display());
+                    Self::append_warnings(&mut self.status, &warnings);
+                }
+                Err(e) => self.status = format!("Export failed: {e}"),
+            },
+            PendingDialog::SaveArchive { bytes } => match std::fs::write(&path, &bytes) {
+                Ok(()) => self.status = format!("Shared project archive to {}", path.display()),
+                Err(e) => self.status = format!("Archive failed: {e}"),
+            },
+            PendingDialog::SaveExport {
+                bytes,
+                count,
+                noun,
+                warnings,
+                ..
+            } => match std::fs::write(&path, &bytes) {
+                Ok(()) => {
+                    self.status = format!("Exported {count} {noun} to {}", path.display());
+                    Self::append_warnings(&mut self.status, &warnings);
+                }
+                Err(e) => self.status = format!("Export failed: {e}"),
+            },
+            PendingDialog::SaveTheme { json, name } => match std::fs::write(&path, json) {
+                Ok(()) => self.status = format!("Exported {name}"),
+                Err(e) => self.status = format!("Could not write the theme file ({e})"),
+            },
+        }
+    }
+
     /// Pick a manuscript file and import it as a sheet. The browser build
     /// has no native dialog: dropping the file on the window does the same.
     fn import_manuscript_dialog(&mut self) {
@@ -14738,26 +14896,12 @@ blockquote {
             .into_iter()
             .flat_map(|format| format.extensions().iter().copied())
             .collect();
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("Manuscripts", all.as_slice())
-                .pick_file()
-            else {
-                self.status = "Import cancelled".to_string();
-                return;
-            };
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Imported".to_string());
-            match std::fs::read(&path) {
-                Ok(bytes) => match import::sniff(&name, &bytes) {
-                    Some(format) => {
-                        self.import_manuscript(&name, &bytes, format);
-                    }
-                    None => self.status = format!("Unsupported file: {name}"),
-                },
-                Err(e) => self.status = format!("Could not read {}: {e}", path.display()),
-            }
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::open()
+                    .title("Import manuscript")
+                    .filter("Manuscripts", all.as_slice()),
+                PendingDialog::ImportManuscript,
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -18003,6 +18147,8 @@ blockquote {
             caret_key: (usize::MAX, usize::MAX),
             group_scroll_next: None,
             sheet_scroll_next: None,
+            #[cfg(feature = "dialogs")]
+            dialogs: craft_dialogs::Dialogs::new(craft_dialogs::Wake::none()),
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -18219,23 +18365,23 @@ blockquote {
     ) {
         #[cfg(feature = "dialogs")]
         {
-            let mut dialog = rfd::FileDialog::new().set_file_name(filename);
-            dialog = if label == "PDF" {
-                dialog.add_filter("PDF", &["pdf"])
+            let dialog = if label == "PDF" {
+                craft_dialogs::FileDialog::save()
+                    .file_name(filename)
+                    .filter("PDF", &["pdf"])
             } else {
-                dialog.add_filter("PowerPoint", &["pptx"])
+                craft_dialogs::FileDialog::save()
+                    .file_name(filename)
+                    .filter("PowerPoint", &["pptx"])
             };
-            match dialog.save_file() {
-                Some(path) => match std::fs::write(&path, bytes) {
-                    Ok(()) => {
-                        self.status =
-                            format!("Exported presentation ({label}) to {}", path.display());
-                        Self::append_warnings(&mut self.status, warnings);
-                    }
-                    Err(e) => self.status = format!("Export failed: {e}"),
+            self.dialogs.ask(
+                dialog,
+                PendingDialog::SavePresentation {
+                    bytes: bytes.to_vec(),
+                    label: label.to_string(),
+                    warnings: warnings.to_vec(),
                 },
-                None => self.status = "Export cancelled".to_string(),
-            }
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -19406,29 +19552,10 @@ blockquote {
     fn attach_font_file(&mut self) {
         #[cfg(feature = "dialogs")]
         {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Fonts", &["ttf", "otf", "ttc"])
-                .pick_file()
-            {
-                let location = path.to_string_lossy().to_string();
-                match Self::probe_font_file(&location) {
-                    Some((family, _)) => {
-                        if !self.attached_fonts.contains(&location) {
-                            self.attached_fonts.push(location);
-                        }
-                        self.status = format!("Attached font {family}");
-                        self.save_library();
-                    }
-                    None => {
-                        self.status = format!(
-                            "Could not read a font from {}",
-                            path.file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| location.clone())
-                        )
-                    }
-                }
-            }
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::open().filter("Fonts", &["ttf", "otf", "ttc"]),
+                PendingDialog::AttachFont,
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -19723,17 +19850,14 @@ blockquote {
         let filename = format!("Ariadne project {stamp}.zip");
         #[cfg(feature = "dialogs")]
         {
-            let path = rfd::FileDialog::new()
-                .set_file_name(&filename)
-                .add_filter("Ariadne project archive", &["zip"])
-                .save_file();
-            match path {
-                Some(path) => match std::fs::write(&path, &bytes) {
-                    Ok(()) => self.status = format!("Shared project archive to {}", path.display()),
-                    Err(e) => self.status = format!("Archive failed: {e}"),
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::save()
+                    .file_name(&filename)
+                    .filter("Ariadne project archive", &["zip"]),
+                PendingDialog::SaveArchive {
+                    bytes: bytes.clone(),
                 },
-                None => self.status = "Archive cancelled".to_string(),
-            }
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -19969,21 +20093,12 @@ blockquote {
     fn import_project_archive(&mut self) {
         #[cfg(feature = "dialogs")]
         {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("Ariadne project archive", &["zip"])
-                .pick_file()
-            else {
-                self.status = "Import cancelled".to_string();
-                return;
-            };
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    if let Err(e) = self.import_project_archive_bytes(&bytes) {
-                        self.status = format!("Archive import failed: {e}");
-                    }
-                }
-                Err(e) => self.status = format!("Could not read the archive: {e}"),
-            }
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::open()
+                    .title("Import project archive")
+                    .filter("Ariadne project archive", &["zip"]),
+                PendingDialog::ImportArchive,
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -20012,25 +20127,26 @@ blockquote {
         let noun = if count == 1 { "sheet" } else { "sheets" };
         #[cfg(feature = "dialogs")]
         {
-            let mut dialog = rfd::FileDialog::new().set_file_name(filename);
-            dialog = match fmt {
-                ExportFormat::Md => dialog.add_filter("Markdown", &["md"]),
-                ExportFormat::Html => dialog.add_filter("Web page", &["html"]),
-                ExportFormat::Rtf => dialog.add_filter("Rich Text", &["rtf"]),
-                ExportFormat::Pdf => dialog.add_filter("PDF", &["pdf"]),
-                ExportFormat::Docx => dialog.add_filter("Word", &["docx"]),
-                ExportFormat::Epub => dialog.add_filter("ePub", &["epub"]),
+            let (label, ext) = match fmt {
+                ExportFormat::Md => ("Markdown", "md"),
+                ExportFormat::Html => ("Web page", "html"),
+                ExportFormat::Rtf => ("Rich Text", "rtf"),
+                ExportFormat::Pdf => ("PDF", "pdf"),
+                ExportFormat::Docx => ("Word", "docx"),
+                ExportFormat::Epub => ("ePub", "epub"),
             };
-            match dialog.save_file() {
-                Some(path) => match std::fs::write(&path, &bytes) {
-                    Ok(()) => {
-                        self.status = format!("Exported {count} {noun} to {}", path.display());
-                        Self::append_warnings(&mut self.status, &warnings);
-                    }
-                    Err(e) => self.status = format!("Export failed: {e}"),
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::save()
+                    .file_name(filename)
+                    .filter(label, &[ext]),
+                PendingDialog::SaveExport {
+                    bytes: bytes.to_vec(),
+                    fmt,
+                    count,
+                    noun: noun.to_string(),
+                    warnings: warnings.to_vec(),
                 },
-                None => self.status = "Export cancelled".to_string(),
-            }
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -23530,16 +23646,16 @@ blockquote {
         #[cfg(feature = "dialogs")]
         {
             let filename = format!("{}.json", Self::sanitize_style_name(&t.name));
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("JSON theme", &["json"])
-                .set_file_name(filename)
-                .save_file()
-            {
-                match std::fs::write(&path, custom_theme::export_json(t)) {
-                    Ok(()) => self.status = format!("Exported {}", t.name),
-                    Err(e) => self.status = format!("Could not write the theme file ({e})"),
-                }
-            }
+            let name = t.name.clone();
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::save()
+                    .file_name(filename)
+                    .filter("JSON theme", &["json"]),
+                PendingDialog::SaveTheme {
+                    json: custom_theme::export_json(t),
+                    name,
+                },
+            );
         }
         #[cfg(not(feature = "dialogs"))]
         {
@@ -23569,26 +23685,10 @@ blockquote {
     /// Read a `.json` theme file, validate it, and activate the result.
     fn import_custom_theme(&mut self) {
         #[cfg(feature = "dialogs")]
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("JSON theme", &["json"])
-            .pick_file()
-        {
-            match std::fs::read_to_string(&path) {
-                Err(e) => self.status = format!("Could not read the theme file ({e})"),
-                Ok(text) => match custom_theme::import_json(&text) {
-                    Err(msg) => self.status = format!("Could not import the theme: {msg}"),
-                    Ok(mut t) => {
-                        t.name = self.unused_custom_name(&t.name, None);
-                        let name = t.name.clone();
-                        let id = t.id.clone();
-                        self.custom_themes.push(t);
-                        self.active_custom = Some(id);
-                        self.save_custom_themes();
-                        self.status = format!("Imported {name}");
-                    }
-                },
-            }
-        }
+        self.dialogs.ask(
+            craft_dialogs::FileDialog::open().filter("JSON theme", &["json"]),
+            PendingDialog::ImportTheme,
+        );
         #[cfg(not(feature = "dialogs"))]
         {
             self.status = "Importing a theme needs the dialogs feature".to_string();
@@ -25323,12 +25423,10 @@ blockquote {
         }
         if do_import_style {
             #[cfg(feature = "dialogs")]
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("CSS stylesheet", &["css"])
-                .pick_file()
-            {
-                self.import_style_file(&path);
-            }
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::open().filter("CSS stylesheet", &["css"]),
+                PendingDialog::ImportStyle,
+            );
             #[cfg(not(feature = "dialogs"))]
             {
                 self.status = "Loading a style needs the dialogs feature".to_string();
@@ -30437,9 +30535,11 @@ impl eframe::App for WritingApp {
         raw.events = events;
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+        #[cfg(feature = "dialogs")]
+        self.pump_dialogs();
         if self.screenshot_path.is_some() && std::env::var_os("ARIADNE_SCREENSHOT_IDLE").is_none() {
             ctx.request_repaint();
         }
@@ -32607,6 +32707,8 @@ impl eframe::App for WritingApp {
         self.show_preview_window(ctx);
         self.show_present_windows(ctx);
         self.show_confirm_delete(ctx);
+        #[cfg(feature = "dialogs")]
+        self.dialogs.show_pending(Some(frame));
         // Window-wide drop hint, painted above everything else.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let theme = self.theme;
@@ -33034,6 +33136,8 @@ mod tests {
             caret_key: (usize::MAX, usize::MAX),
             group_scroll_next: None,
             sheet_scroll_next: None,
+            #[cfg(feature = "dialogs")]
+            dialogs: craft_dialogs::Dialogs::new(craft_dialogs::Wake::none()),
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -34721,6 +34825,8 @@ mod tests {
             caret_key: (usize::MAX, usize::MAX),
             group_scroll_next: None,
             sheet_scroll_next: None,
+            #[cfg(feature = "dialogs")]
+            dialogs: craft_dialogs::Dialogs::new(craft_dialogs::Wake::none()),
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,

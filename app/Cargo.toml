@@ -54,7 +54,7 @@ winit = { version = "0.30.13", default-features = false, features = ["wayland-dl
 # The Omarchy theme reader is shared with clintegrator: no egui, so the app's
 # egui version does not matter. Pinned by rev like craft-libs.
 omarchy-theme = { version = "0.1", git = "https://github.com/jennraeross/clintegrator", rev = "7de5862e61ac96d691c3902baa0a56cf632a4211", package = "omarchy-theme" }
-rfd = { version = "0.15", optional = true }
+craft-dialogs = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc", optional = true }
 arboard = "3"
 # Safe URL opening (ShellExecute/xdg-open/`open`), no shell on Windows.
 webbrowser = "1"
@@ -79,7 +79,7 @@ web-sys = { version = "0.3", features = ["Window", "Storage", "Blob", "BlobPrope
 
 [features]
 default = ["dialogs"]
-dialogs = ["dep:rfd"]
+dialogs = ["dep:craft-dialogs"]
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", git = "https://github.com/storytold/egui", rev = "b9770908e0f304896f9658d239a7b29cf8af1564", features = ["eframe"] }
