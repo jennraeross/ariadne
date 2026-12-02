@@ -399,6 +399,13 @@ enum SidebarSelection {
     Sheet(usize),
 }
 
+/// Screenshot runs need identical pixels: animations settle instantly and the
+/// caret holds still. Read once; the harness is the only thing that sets it.
+fn screenshot_deterministic() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ARIADNE_SCREENSHOT_DETERMINISTIC").is_some())
+}
+
 /// The desktop palette, resolved once at startup. `None` when there is no
 /// Omarchy theme (or on wasm), in which case "Follow desktop" shows the dark one.
 static DESKTOP_THEME: std::sync::OnceLock<Option<(ThemePalette, bool)>> =
@@ -2525,6 +2532,10 @@ struct WritingApp {
     screenshot_requested: bool,
     caret_blink_start: f64,
     caret_key: (usize, usize),
+    /// Pending autoscroll target for each sidebar list, applied to the
+    /// ScrollArea on the next frame (`State` has no public setter in 0.37).
+    group_scroll_next: Option<f32>,
+    sheet_scroll_next: Option<f32>,
     /// Deleted sheet/group UUIDs with their sections. Saved split by
     /// section into each store file. Session-persisted via save/load.
     tombstones: Vec<Tombstone>,
@@ -4118,6 +4129,13 @@ impl WritingApp {
         let mut fonts = egui::FontDefinitions::default();
         icons::add_to_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
+        // A missing glyph must draw tofu, never take the app down.
+        cc.egui_ctx
+            .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        if screenshot_deterministic() {
+            cc.egui_ctx
+                .all_styles_mut(|style| style.animation_time = 0.0);
+        }
         // Staggered sample dates so Last 7 Days filters meaningfully.
         let now = SystemTime::now();
         let day = Duration::from_secs(24 * 60 * 60);
@@ -4324,6 +4342,8 @@ impl WritingApp {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -4560,6 +4580,52 @@ impl WritingApp {
                 "light" => AppTheme::Light,
                 _ => AppTheme::Dark,
             };
+        }
+        if let Ok(mode) = std::env::var("ARIADNE_SCREENSHOT_SPLIT") {
+            let alive = |i: usize| app.sheets.get(i).is_some_and(|sheet| !sheet.trashed);
+            let primary = if alive(app.selected_sheet) {
+                Some(app.selected_sheet)
+            } else {
+                app.sheets.iter().position(|sheet| !sheet.trashed)
+            };
+            if let Some(primary) = primary {
+                app.selected_sheet = primary;
+                app.selected_sheets = vec![primary];
+                let group = app.sheets[primary].group;
+                let section = app.sheets[primary].section;
+                let second = app
+                    .sheets
+                    .iter()
+                    .enumerate()
+                    .find(|(index, sheet)| {
+                        *index != primary
+                            && !sheet.trashed
+                            && group.is_some()
+                            && sheet.group == group
+                    })
+                    .map(|(index, _)| index)
+                    .or_else(|| {
+                        app.sheets
+                            .iter()
+                            .enumerate()
+                            .find(|(index, sheet)| {
+                                *index != primary && !sheet.trashed && sheet.section == section
+                            })
+                            .map(|(index, _)| index)
+                    })
+                    .or_else(|| {
+                        app.sheets
+                            .iter()
+                            .enumerate()
+                            .find(|(index, sheet)| *index != primary && !sheet.trashed)
+                            .map(|(index, _)| index)
+                    });
+                if let Some(second) = second {
+                    app.split_open = true;
+                    app.split_side_by_side = mode != "stack";
+                    app.split_sheet = Some(second);
+                }
+            }
         }
         app
     }
@@ -5771,7 +5837,7 @@ blockquote {
         }
         // A focused text field (search, rename, goal draft, settings) owns
         // plain arrows and Return; the pane nav stays out of the way.
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         let (left, right, up, down, ret) = ctx.input_mut(|i| {
@@ -6113,6 +6179,7 @@ blockquote {
         ctx: &egui::Context,
         output: &egui::scroll_area::ScrollAreaOutput<R>,
         dragging: bool,
+        next_offset: &mut Option<f32>,
     ) {
         if !dragging {
             return;
@@ -6137,11 +6204,12 @@ blockquote {
             return;
         }
         let max = (output.content_size.y - view.height()).max(0.0);
-        let mut state = output.state;
-        let next = (state.offset.y + dy).clamp(0.0, max);
-        if next != state.offset.y {
-            state.offset.y = next;
-            state.store(ctx, output.id);
+        let current = output.state.offset().y;
+        let next = (current + dy).clamp(0.0, max);
+        if (next - current).abs() > f32::EPSILON {
+            // `State::offset()` is a copy and there is no setter, so the
+            // target is handed to the ScrollArea on the next frame.
+            *next_offset = Some(next);
             ctx.request_repaint();
         }
     }
@@ -7452,9 +7520,9 @@ blockquote {
     ) -> Vec<(egui::Pos2, egui::Pos2)> {
         use egui::text::CCursor;
         let end = end.max(start);
-        let start_c = galley.from_ccursor(CCursor::new(start));
-        let end_c = galley.from_ccursor(CCursor::new(end));
-        let (r0, r1) = (start_c.rcursor.row, end_c.rcursor.row);
+        let start_c = galley.layout_from_cursor(CCursor::new(start));
+        let end_c = galley.layout_from_cursor(CCursor::new(end));
+        let (r0, r1) = (start_c.row, end_c.row);
         let mut out = Vec::new();
         for (ri, r) in galley.rows.iter().enumerate() {
             if ri < r0 || ri > r1 {
@@ -7472,12 +7540,12 @@ blockquote {
             let row_left = xs[0];
             let row_right = xs[xs.len() - 1];
             let x0 = if ri == r0 {
-                galley.pos_from_ccursor(CCursor::new(start)).center().x
+                galley.pos_from_cursor(CCursor::new(start)).center().x
             } else {
                 row_left
             };
             let x1 = if ri == r1 {
-                galley.pos_from_ccursor(CCursor::new(end)).center().x
+                galley.pos_from_cursor(CCursor::new(end)).center().x
             } else {
                 row_right
             };
@@ -7485,7 +7553,7 @@ blockquote {
             if x1 - x0 < 3.0 {
                 x1 = x0 + 3.0;
             }
-            let y = galley_pos.y + r.rect.max.y - 2.0;
+            let y = galley_pos.y + r.rect().max.y - 2.0;
             out.push((
                 egui::pos2(galley_pos.x + x0, y),
                 egui::pos2(galley_pos.x + x1, y),
@@ -7987,7 +8055,7 @@ blockquote {
                 // inner area and is always present.
                 v.inner_rect
                     .map(|r| r.size())
-                    .or_else(|| Some(i.screen_rect().size())),
+                    .or_else(|| Some(i.viewport_rect().size())),
                 pos,
                 v.maximized.unwrap_or(false),
                 v.minimized.unwrap_or(false),
@@ -10909,7 +10977,7 @@ blockquote {
         // `#` markers live in the left margin (negative x offset, unclipped)
         // so header text starts at the same x as body text.
         let marker_font = FontId::monospace(14.0 * scale);
-        let (cw_hash, cw_space) = ui.fonts(|f| {
+        let (cw_hash, cw_space) = ui.fonts_mut(|f| {
             (
                 f.glyph_width(&marker_font, '#'),
                 f.glyph_width(&marker_font, ' '),
@@ -11277,8 +11345,8 @@ blockquote {
                     // so the body starts at x = 0, exactly where wrapped
                     // continuation rows start. Clipped there, so the overlay
                     // redraws it (see `edit_sheet_body`).
-                    let mw: f32 =
-                        ui.fonts(|f| "> ".chars().map(|c| f.glyph_width(&base.font_id, c)).sum());
+                    let mw: f32 = ui
+                        .fonts_mut(|f| "> ".chars().map(|c| f.glyph_width(&base.font_id, c)).sum());
                     job.append("> ", -mw, quote_marker_fmt);
                 }
                 let mut qfmt = base.clone();
@@ -11317,7 +11385,7 @@ blockquote {
                     // The margin is outside the text clip rect, so the
                     // layout marker itself is clipped away; the overlay in
                     // `edit_sheet_body` redraws it (like the `#` markers).
-                    let mw: f32 = ui.fonts(|f| {
+                    let mw: f32 = ui.fonts_mut(|f| {
                         marker
                             .chars()
                             .map(|c| f.glyph_width(&marker_fmt.font_id, c))
@@ -11349,7 +11417,7 @@ blockquote {
                     // so every item body — and every wrapped continuation
                     // row — starts at the same x = 0, whatever the number.
                     // Clipped there, so the overlay redraws it (see below).
-                    let mw: f32 = ui.fonts(|f| {
+                    let mw: f32 = ui.fonts_mut(|f| {
                         marker
                             .chars()
                             .map(|c| f.glyph_width(&marker_fmt.font_id, c))
@@ -11400,8 +11468,8 @@ blockquote {
             };
             for section in &mut job.sections {
                 let (s, e) = (
-                    to_char(section.byte_range.start),
-                    to_char(section.byte_range.end),
+                    to_char(section.byte_range.start.0),
+                    to_char(section.byte_range.end.0),
                 );
                 if s < keep_e && keep_s < e {
                     continue;
@@ -11414,7 +11482,7 @@ blockquote {
             }
         }
 
-        ui.fonts(|f| f.layout_job(job))
+        ui.fonts_mut(|f| f.layout_job(job))
     }
 
     fn sheet_preview(title: &str, content: &str) -> String {
@@ -11497,31 +11565,27 @@ blockquote {
             .unwrap_or(120);
         if self.frame_count == shot_frame && !self.screenshot_requested {
             self.screenshot_requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        }
-        let mut save: Option<Arc<egui::ColorImage>> = None;
-        ctx.input(|i| {
-            for event in &i.raw.events {
-                if let egui::Event::Screenshot { image, .. } = event {
-                    save = Some(image.clone());
+            // The image arrives in this callback now, not as an input event.
+            // The request itself does not repaint, so the close is nudged.
+            let path = path.clone();
+            let ctx_for_close = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
                 }
-            }
-        });
-        if let Some(image) = save {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let pixels: Vec<u8> = image
-                .pixels
-                .iter()
-                .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
-                .collect();
-            if let Some(img) =
-                image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, pixels)
-            {
-                let _ = img.save(&path);
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let pixels: Vec<u8> = image
+                    .pixels
+                    .iter()
+                    .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
+                    .collect();
+                if let Some(img) =
+                    image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, pixels)
+                {
+                    let _ = img.save(&path);
+                }
+                ctx_for_close.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx_for_close.request_repaint();
+            });
         }
     }
 
@@ -11551,7 +11615,7 @@ blockquote {
         );
         // A bounded child rect, not a nested horizontal: the editor wraps to the
         // column, and a horizontal row would hand it the pane's width instead.
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.set_width(w);
             content(ui);
         });
@@ -11724,14 +11788,14 @@ blockquote {
                     if let Some(range) = state.cursor.char_range() {
                         if range.primary.index == range.secondary.index {
                             if let Some((next, cursor)) =
-                                Self::handle_list_enter(&sheet.content, range.primary.index)
+                                Self::handle_list_enter(&sheet.content, range.primary.index.0)
                             {
                                 ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
                                 });
                                 sheet.content = next;
                                 let mut c = range.primary;
-                                c.index = cursor;
+                                c.index = cursor.into();
                                 c.prefer_next_row = true;
                                 let mut state = state;
                                 state
@@ -11754,7 +11818,7 @@ blockquote {
                         if range.primary.index == range.secondary.index {
                             if let Some((next, cursor)) = Self::handle_list_tab(
                                 &sheet.content,
-                                range.primary.index,
+                                range.primary.index.0,
                                 shift_tab,
                             ) {
                                 ui.input_mut(|i| {
@@ -11769,7 +11833,7 @@ blockquote {
                                 });
                                 sheet.content = next;
                                 let mut c = range.primary;
-                                c.index = cursor;
+                                c.index = cursor.into();
                                 c.prefer_next_row = true;
                                 let mut state = state;
                                 state
@@ -11789,7 +11853,7 @@ blockquote {
             let focus_range = if self.focus_mode {
                 let at = egui::TextEdit::load_state(ui.ctx(), edit_id)
                     .and_then(|st| st.cursor.char_range())
-                    .map(|r| r.primary.index)
+                    .map(|r| r.primary.index.0)
                     .unwrap_or(0);
                 Some(Self::focus_scope_range(
                     &sheet.content,
@@ -11799,10 +11863,10 @@ blockquote {
             } else {
                 None
             };
-            let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                 Self::markdown_layouter(
                     ui,
-                    text,
+                    text.as_str(),
                     wrap_width,
                     base_size,
                     theme,
@@ -11814,7 +11878,7 @@ blockquote {
             let edit = egui::TextEdit::multiline(&mut sheet.content)
                 .font(editor.clone())
                 .desired_rows(24)
-                .frame(false)
+                .frame(egui::Frame::NONE)
                 .clip_text(false)
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
@@ -11848,7 +11912,7 @@ blockquote {
                 ui.ctx().memory(|m| m.has_focus(edit_id)) && ui.ctx().input(|i| i.focused);
             let current_selection = output.cursor_range.and_then(|range| {
                 let selected = range.as_sorted_char_range();
-                (selected.start != selected.end).then_some((selected.start, selected.end))
+                (selected.start != selected.end).then_some((selected.start.0, selected.end.0))
             });
             let show_selection = if editor_focused {
                 if let Some(range) = current_selection {
@@ -12024,7 +12088,7 @@ blockquote {
                 }
                 for (r, level) in &headings {
                     if *r < galley.rows.len() {
-                        let row = &galley.rows[*r].rect;
+                        let row = &galley.rows[*r].rect();
                         let y = galley_pos.y + (row.min.y + row.max.y) * 0.5;
                         let marks = "#".repeat(*level);
                         let x = galley_pos.x - 6.0;
@@ -12039,7 +12103,7 @@ blockquote {
                 }
                 for (r, mark, color) in &margin_marks {
                     if let Some(row) = galley.rows.get(*r) {
-                        let y = galley_pos.y + (row.rect.min.y + row.rect.max.y) * 0.5;
+                        let y = galley_pos.y + (row.rect().min.y + row.rect().max.y) * 0.5;
                         ui.painter().text(
                             egui::Pos2::new(galley_pos.x - 6.0, y),
                             egui::Align2::RIGHT_CENTER,
@@ -12059,36 +12123,30 @@ blockquote {
                 if editor_focused {
                     if let Some(state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
                         if let Some(cursor_range) = state.cursor.range(&galley) {
-                            let caret_galley_rect = galley.pos_from_cursor(&cursor_range.primary);
+                            let caret_galley_rect = galley.pos_from_cursor(cursor_range.primary);
                             let screen_rect = caret_galley_rect.translate(galley_pos.to_vec2());
                             // Caret height follows the actual row fonts
                             // (taller on headings, normal elsewhere); blank
                             // gap rows have no glyphs, so fall back to base.
-                            let row_nr = cursor_range.primary.rcursor.row;
-                            let h = galley.rows.get(row_nr).map_or(base_size, |row| {
-                                ui.fonts(|f| {
-                                    let mut h = 0.0f32;
-                                    for g in &row.glyphs {
-                                        if let Some(sec) =
-                                            galley.job.sections.get(g.section_index as usize)
-                                        {
-                                            h = h.max(f.row_height(&sec.format.font_id));
-                                        }
-                                    }
-                                    if h <= 0.0 {
-                                        h = f.row_height(&editor);
-                                    }
-                                    h
-                                })
-                            });
+                            let row_nr = galley.layout_from_cursor(cursor_range.primary).row;
+                            // The row already knows its height, including the
+                            // section fonts that make heading rows taller.
+                            let h = galley
+                                .rows
+                                .get(row_nr)
+                                .map_or(base_size, |row| row.height());
                             let center = screen_rect.center();
                             let now: f64 = ui.ctx().input(|i| i.time);
-                            let key = (sheet.content.len(), cursor_range.primary.ccursor.index);
+                            let key = (sheet.content.len(), cursor_range.primary.index.0);
                             if key != self.caret_key {
                                 self.caret_key = key;
                                 self.caret_blink_start = now;
                             }
-                            let phase = (now - self.caret_blink_start) % 1.0;
+                            let phase = if screenshot_deterministic() {
+                                0.0
+                            } else {
+                                (now - self.caret_blink_start) % 1.0
+                            };
                             let visible = phase < 0.55;
                             if visible {
                                 let rect = egui::Rect::from_center_size(center, Vec2::new(2.0, h));
@@ -12111,18 +12169,18 @@ blockquote {
                     let at = state
                         .cursor
                         .char_range()
-                        .map(|r| r.primary.index)
+                        .map(|r| r.primary.index.0)
                         .unwrap_or(0);
                     use egui::text::CCursor;
-                    let row = galley.from_ccursor(CCursor::new(at)).rcursor.row;
+                    let row = galley.layout_from_cursor(CCursor::new(at)).row;
                     let key = (sel, row);
                     if self.typewriter_last != Some(key) {
                         self.typewriter_last = Some(key);
                         if let Some(r) = galley.rows.get(row) {
                             ui.scroll_to_rect(
                                 egui::Rect::from_min_max(
-                                    galley_pos + r.rect.min.to_vec2(),
-                                    galley_pos + r.rect.max.to_vec2(),
+                                    galley_pos + r.rect().min.to_vec2(),
+                                    galley_pos + r.rect().max.to_vec2(),
                                 ),
                                 Some(egui::Align::Center),
                             );
@@ -12187,11 +12245,11 @@ blockquote {
                                 let at = range.primary.index;
                                 if let Some(hit) = issues
                                     .iter()
-                                    .find(|i| i.start <= at && at <= i.end)
+                                    .find(|i| i.start <= at.0 && at.0 <= i.end)
                                     .cloned()
                                 {
                                     let caret_rect =
-                                        galley.pos_from_ccursor(egui::text::CCursor::new(at));
+                                        galley.pos_from_cursor(egui::text::CCursor::new(at));
                                     let anchor = egui::pos2(
                                         galley_pos.x + caret_rect.center().x + 8.0,
                                         galley_pos.y + caret_rect.max.y + 4.0,
@@ -12271,7 +12329,7 @@ blockquote {
             if resp.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
                 if let Some(state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
                     if let Some(range) = state.cursor.char_range() {
-                        pending_url = Self::url_at_char(&sheet.content, range.primary.index);
+                        pending_url = Self::url_at_char(&sheet.content, range.primary.index.0);
                     }
                 }
             }
@@ -13394,7 +13452,7 @@ blockquote {
         };
         let caret = egui::TextEdit::load_state(ctx, self.editor_widget_id(sel))
             .and_then(|state| state.cursor.char_range())
-            .map(|range| range.primary.index)
+            .map(|range| range.primary.index.0)
             .unwrap_or(0);
         if let Some((start, end, mut headers, mut rows, mut aligns)) =
             Self::table_at(&content, caret)
@@ -14284,29 +14342,31 @@ blockquote {
         let mut last_archive_status: Option<String> = None;
         let mut last_import_status: Option<String> = None;
         for file in &dropped {
-            let (name, bytes) = if let Some(bytes) = &file.bytes {
-                let name = if file.name.is_empty() {
-                    "image".to_string()
-                } else {
-                    file.name.clone()
-                };
-                (name, bytes.to_vec())
-            } else if let Some(path) = &file.path {
-                match std::fs::read(path) {
-                    Ok(bytes) => (
-                        path.file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "image".to_string()),
-                        bytes,
-                    ),
+            // On the web a dropped file is read asynchronously (bytes_async) and
+            // this handler is synchronous, so the drop is refused loudly rather
+            // than done silently: the overlay no longer promises it either.
+            #[cfg(target_arch = "wasm32")]
+            let (name, bytes): (String, Vec<u8>) = {
+                self.status =
+                    "Manuscript import isn't available in the browser build yet".to_string();
+                skipped += 1;
+                break;
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let (name, bytes) = {
+                let name = file
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "image".to_string());
+                match file.bytes() {
+                    Ok(bytes) => (name, bytes),
                     Err(_) => {
                         skipped += 1;
                         continue;
                     }
                 }
-            } else {
-                skipped += 1;
-                continue;
             };
             let ext = std::path::Path::new(&name)
                 .extension()
@@ -14648,7 +14708,7 @@ blockquote {
         }
         #[cfg(not(feature = "dialogs"))]
         {
-            self.status = "Drop the manuscript onto the window to import it".to_string();
+            self.status = "Manuscript import isn't available in the browser build yet".to_string();
         }
     }
 
@@ -14720,11 +14780,11 @@ blockquote {
         };
         if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
             if let Some(range) = state.cursor.char_range() {
-                let at: usize = range.primary.index.min(sheet.content.chars().count());
+                let at: usize = range.primary.index.0.min(sheet.content.chars().count());
                 let byte: usize = sheet.content.chars().take(at).map(|c| c.len_utf8()).sum();
                 sheet.content.insert_str(byte, text);
                 let mut c = range.primary;
-                c.index = at + text.chars().count();
+                c.index = (at + text.chars().count()).into();
                 state
                     .cursor
                     .set_char_range(Some(egui::text::CCursorRange::one(c)));
@@ -15464,7 +15524,7 @@ blockquote {
     fn editor_font(&self, ctx: &egui::Context, size: f32) -> FontId {
         let custom = egui::FontFamily::Name(Self::EDITOR_FONT_FAMILY.into());
         let bound = self.loaded_editor_font.is_some()
-            && ctx.fonts(|f| f.lock().fonts.definitions().families.contains_key(&custom));
+            && ctx.fonts(|f| f.definitions().families.contains_key(&custom));
         if bound {
             FontId::new(size, custom)
         } else {
@@ -15589,7 +15649,7 @@ blockquote {
     /// both apply at the start of the next pass, so fresh inserts are
     /// unbound for the rest of the current one).
     fn preview_family_bound(ctx: &egui::Context, named: &egui::FontFamily) -> bool {
-        ctx.fonts(|f| f.lock().fonts.definitions().families.contains_key(named))
+        ctx.fonts(|f| f.definitions().families.contains_key(named))
     }
     /// egui family for one rendered-preview run: the CSS family once its
     /// system font is bound, else the built-in proportional font. Never
@@ -15622,7 +15682,7 @@ blockquote {
     fn merge_font_into_egui(ctx: &egui::Context, slot: &str, bytes: Vec<u8>, index: u32) {
         let mut data = egui::FontData::from_owned(bytes);
         data.index = index;
-        let mut defs = ctx.fonts(|f| f.lock().fonts.definitions().clone());
+        let mut defs = ctx.fonts(|f| f.definitions().clone());
         defs.font_data
             .insert(slot.to_string(), std::sync::Arc::new(data));
         defs.families.insert(
@@ -17888,6 +17948,8 @@ blockquote {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -20691,7 +20753,7 @@ blockquote {
                     code_pad,
                     ..
                 } => {
-                    let g = ctx.fonts(|f| f.layout_job(job.clone()));
+                    let g = ctx.fonts_mut(|f| f.layout_job(job.clone()));
                     cache.heights.push(g.size().y + 2.0 * code_pad);
                     cache.gaps.push(*gap_after);
                     cache.forced.push(*break_before);
@@ -21498,7 +21560,7 @@ blockquote {
             self.swipe_accum_y = 0.0;
             return;
         }
-        let (dx, dy) = ctx.input(|i| (i.raw_scroll_delta.x, i.raw_scroll_delta.y));
+        let (dx, dy) = ctx.input(|i| (i.smooth_scroll_delta.x, i.smooth_scroll_delta.y));
         let now = ctx.input(|i| i.time);
         match self.swipe_step(dx, dy, now) {
             d if d > 0 => {
@@ -21542,6 +21604,9 @@ blockquote {
             return 0;
         }
         if now < self.swipe_cooldown_until {
+            // Momentum after the fingers lift keeps arriving: push the cooldown
+            // out for as long as the stream continues, so one swipe toggles once.
+            self.swipe_cooldown_until = now + COOLDOWN;
             self.swipe_accum_x = 0.0;
             self.swipe_accum_y = 0.0;
             return 0;
@@ -22009,9 +22074,9 @@ blockquote {
     ) -> Vec<egui::Rect> {
         use egui::text::CCursor;
         let end = end.max(start);
-        let start_c = galley.from_ccursor(CCursor::new(start));
-        let end_c = galley.from_ccursor(CCursor::new(end));
-        let (r0, r1) = (start_c.rcursor.row, end_c.rcursor.row);
+        let start_c = galley.layout_from_cursor(CCursor::new(start));
+        let end_c = galley.layout_from_cursor(CCursor::new(end));
+        let (r0, r1) = (start_c.row, end_c.row);
         let mut out = Vec::new();
         for (ri, r) in galley.rows.iter().enumerate() {
             if ri < r0 || ri > r1 {
@@ -22027,12 +22092,12 @@ blockquote {
             }
             xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let x0 = if ri == r0 {
-                galley.pos_from_ccursor(CCursor::new(start)).center().x
+                galley.pos_from_cursor(CCursor::new(start)).center().x
             } else {
                 xs[0]
             };
             let x1 = if ri == r1 {
-                galley.pos_from_ccursor(CCursor::new(end)).center().x
+                galley.pos_from_cursor(CCursor::new(end)).center().x
             } else {
                 xs[xs.len() - 1]
             };
@@ -22041,8 +22106,8 @@ blockquote {
                 x1 = x0 + 3.0;
             }
             out.push(egui::Rect::from_min_max(
-                egui::pos2(galley_pos.x + x0, galley_pos.y + r.rect.min.y),
-                egui::pos2(galley_pos.x + x1, galley_pos.y + r.rect.max.y),
+                egui::pos2(galley_pos.x + x0, galley_pos.y + r.rect().min.y),
+                egui::pos2(galley_pos.x + x1, galley_pos.y + r.rect().max.y),
             ));
         }
         out
@@ -23597,10 +23662,10 @@ blockquote {
         // Listed once per opening, not once per frame: the db is cached.
         let families = self.system_font_families();
         let mut close = false;
-        let screen = ctx.screen_rect();
+        let screen = ctx.viewport_rect();
         let size = Vec2::new(
             (screen.width() - 60.0).clamp(720.0, 900.0),
-            (screen.height() - 60.0).clamp(560.0, 680.0),
+            (screen.height() - 60.0).clamp(560.0, 760.0),
         );
         egui::Window::new("Settings")
             .id(egui::Id::new("settings_modal"))
@@ -23738,7 +23803,7 @@ blockquote {
                                         .clicked()
                                     {
                                         apply_theme = Some(*theme);
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                             },
@@ -23796,12 +23861,6 @@ blockquote {
                 Self::dashboard_section(ui, self.theme, "INTERFACE");
                 Self::dashboard_card(ui, self.theme, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Scale")
-                                .size(13.0)
-                                .strong()
-                                .color(self.theme.text_bright()),
-                        );
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -23822,6 +23881,7 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut scale, 0.75..=2.0)
+                            .text("Interface scale")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -23847,12 +23907,6 @@ blockquote {
                 ui.add_space(8.0);
                 Self::dashboard_card(ui, self.theme, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Scroll speed")
-                                .size(13.0)
-                                .strong()
-                                .color(self.theme.text_bright()),
-                        );
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -23886,6 +23940,7 @@ blockquote {
                     ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(120.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut speed, 0.25..=4.0)
+                            .text("Scroll speed")
                             .step_by(0.05)
                             .show_value(false),
                     );
@@ -23933,6 +23988,7 @@ blockquote {
                     ui.label("Size");
                     let resp = ui.add(
                         egui::Slider::new(&mut self.editor_font_size, 8.0..=32.0)
+                            .text("Editor font size")
                             .suffix(" pt"),
                     );
                     if resp.changed() {
@@ -24754,7 +24810,7 @@ blockquote {
                     .collect::<String>()
             })
             .unwrap_or_default();
-        let screen = ctx.screen_rect();
+        let screen = ctx.viewport_rect();
         let size = Vec2::new(
             (screen.width() - 60.0).clamp(720.0, 900.0),
             (screen.height() - 60.0).clamp(520.0, 640.0),
@@ -25319,9 +25375,11 @@ blockquote {
             }
             self.preview_window_placed = true;
         }
-        ctx.show_viewport_immediate(Self::preview_viewport_id(), builder, |vctx, _| {
-            egui::CentralPanel::default().show(vctx, |ui| {
-                self.render_preview_viewport(vctx, ui);
+        ctx.show_viewport_immediate(Self::preview_viewport_id(), builder, |ui, _| {
+            // 0.37 hands the viewport's Ui to the callback; panels hang off it.
+            let vctx = ui.ctx().clone();
+            egui::CentralPanel::default().show(ui, |ui| {
+                self.render_preview_viewport(&vctx, ui);
             });
         });
     }
@@ -25607,6 +25665,9 @@ impl WritingApp {
 
     /// Elapsed presentation time as `mm:ss` (or `h:mm:ss` past an hour).
     fn present_elapsed(&self, now: f64) -> String {
+        if screenshot_deterministic() {
+            return "00:00".to_string();
+        }
         let secs = match self.present_started_at {
             Some(t) => (now - t).max(0.0) as u64,
             None => 0,
@@ -26754,7 +26815,7 @@ impl WritingApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
             // screen_rect is the canvas rect: always available on web,
             // where viewport inner_rect is empty.
-            let full = ctx.screen_rect().size();
+            let full = ctx.viewport_rect().size();
             let bg = self.theme.bg_app();
             let mut open = true;
             let mut do_close = false;
@@ -26841,14 +26902,17 @@ impl WritingApp {
                 )
             }
         };
-        ctx.show_viewport_immediate(Self::present_viewport_id(), builder, |vctx, _| {
+        ctx.show_viewport_immediate(Self::present_viewport_id(), builder, |ui, _| {
+            // The callback owns the viewport's Ui in 0.37; the context comes
+            // from it so input can be read while the panel borrows the Ui.
+            let vctx = ui.ctx().clone();
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(bg).inner_margin(if edge_to_edge {
                     egui::Margin::same(0)
                 } else {
                     egui::Margin::symmetric(32, 24)
                 }))
-                .show(vctx, |ui| {
+                .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     // Audience viewport input: arrows/space advance, Esc ends.
                     if vctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -26869,7 +26933,7 @@ impl WritingApp {
                     }) {
                         self.present_step(-1, total);
                     }
-                    self.render_audience_viewport(vctx, ui);
+                    self.render_audience_viewport(&vctx, ui);
                 });
         });
     }
@@ -27614,7 +27678,7 @@ impl WritingApp {
                             }
                             if ui.selectable_label(matched == Some(name), name).clicked() {
                                 apply_preset = Some(Some(name));
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                     }
@@ -28197,7 +28261,7 @@ impl WritingApp {
                     .min_scrolled_height(card_h)
                     .max_height(card_h)
                     .auto_shrink([false, false])
-                    .enable_scrolling(false)
+                    .scroll_source(egui::scroll_area::ScrollSource::NONE)
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(width);
@@ -29707,7 +29771,7 @@ impl WritingApp {
                                                         keyword.clone(),
                                                         None,
                                                     ));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 for (hex, label) in GROUP_COLORS {
                                                     let c = Self::present_color_from_hex(hex)
@@ -29729,7 +29793,7 @@ impl WritingApp {
                                                             keyword.clone(),
                                                             Some(hex.to_string()),
                                                         ));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             },
@@ -30262,7 +30326,7 @@ impl eframe::App for WritingApp {
     /// a few of those at the scaled total.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let factor = self.scroll_speed;
-        let line_speed = ctx.options(|o| o.line_scroll_speed);
+        let line_speed = ctx.memory(|m| m.options.input_options.line_scroll_speed);
         let mut events = Vec::with_capacity(raw.events.len());
         for event in raw.events.drain(..) {
             match event {
@@ -30270,6 +30334,8 @@ impl eframe::App for WritingApp {
                     unit,
                     mut delta,
                     modifiers,
+                    phase,
+                    source,
                 } => {
                     // Ctrl/Cmd+wheel is egui's zoom gesture, not scrolling:
                     // its speed is unrelated to this setting.
@@ -30278,6 +30344,8 @@ impl eframe::App for WritingApp {
                             unit,
                             delta,
                             modifiers,
+                            phase,
+                            source,
                         });
                         continue;
                     }
@@ -30295,6 +30363,8 @@ impl eframe::App for WritingApp {
                                 unit: egui::MouseWheelUnit::Point,
                                 delta: step,
                                 modifiers,
+                                phase,
+                                source,
                             });
                         }
                     } else {
@@ -30303,6 +30373,8 @@ impl eframe::App for WritingApp {
                             unit,
                             delta,
                             modifiers,
+                            phase,
+                            source,
                         });
                     }
                 }
@@ -30312,8 +30384,10 @@ impl eframe::App for WritingApp {
         raw.events = events;
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.screenshot_path.is_some() {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
+        if self.screenshot_path.is_some() && std::env::var_os("ARIADNE_SCREENSHOT_IDLE").is_none() {
             ctx.request_repaint();
         }
         // New frame: track presenter shell age and warm system fonts
@@ -30333,7 +30407,7 @@ impl eframe::App for WritingApp {
         // Fallback geometry for persistence. Wayland offers no window
         // position, so egui's inner_rect is empty there; the screen rect
         // always reflects the current inner area in points.
-        self.last_viewport_size = ctx.screen_rect().size();
+        self.last_viewport_size = ctx.viewport_rect().size();
         self.track_window_state(ctx);
         self.handle_screenshot(ctx);
         self.poll_saves(ctx);
@@ -30349,7 +30423,7 @@ impl eframe::App for WritingApp {
         // itself) would otherwise show the desktop between the sheet list and
         // the editor.
         ctx.layer_painter(egui::LayerId::background()).rect_filled(
-            ctx.screen_rect(),
+            ctx.viewport_rect(),
             0.0,
             self.theme.bg_app(),
         );
@@ -30553,7 +30627,7 @@ impl eframe::App for WritingApp {
 
         // Zen mode hides every chrome panel, leaving only the editor.
         // Popups (search, settings, export) still open via shortcuts.
-        egui::TopBottomPanel::top("top")
+        egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_panel())
@@ -30564,14 +30638,14 @@ impl eframe::App for WritingApp {
                         bottom: 6,
                     }),
             )
-            .show_animated(ctx, !self.zen_mode && !self.present_window_open, |ui| {
+            .show_animated_inside(ui, !self.zen_mode && !self.present_window_open, |ui| {
                 let header_rect = ui.available_rect_before_wrap();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // Visible pane switcher: library + sheets + editor,
                     // sheets + editor, or the editor alone.
                     let narrow_dashboard =
-                        self.dashboard_open() && ui.ctx().screen_rect().width() < 1100.0;
+                        self.dashboard_open() && ui.ctx().viewport_rect().width() < 1100.0;
                     let pane_mode = if !self.sheets_visible {
                         2u8
                     } else if !self.library_visible {
@@ -30865,23 +30939,23 @@ impl eframe::App for WritingApp {
         // give it the library's space; the library returns as soon as the
         // dashboard closes.
         let dashboard_open = self.dashboard_open();
-        let screen_width = ctx.screen_rect().width();
+        let screen_width = ctx.viewport_rect().width();
         let narrow_dashboard = dashboard_open && screen_width < 1100.0;
         // Below ~980pt even the sheet list leaves no readable measure next
         // to the dashboard. Treat the dashboard as the sheet-navigation
         // surface for that width; closing it brings the list back.
         let very_narrow_dashboard = dashboard_open && screen_width < 980.0;
-        let _ = egui::SidePanel::left("groups")
+        let _ = egui::Panel::left("groups")
             .resizable(true)
-            .default_width(200.0)
-            .max_width(240.0)
+            .default_size(200.0)
+            .max_size(240.0)
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_sidebar())
                     .inner_margin(egui::Margin::symmetric(8, 2)),
             )
-            .show_animated(
-                ctx,
+            .show_animated_inside(
+                ui,
                 self.library_visible && chrome_visible && !self.zen_mode && !narrow_dashboard,
                 |ui| {
                     #[derive(Clone)]
@@ -30907,678 +30981,605 @@ impl eframe::App for WritingApp {
                     let mut mark: Option<(egui::Rect, DropZone)> = None;
                     let dim = self.theme.text_dim();
                     let row_text = self.theme.text_main();
-                    let scroll =
-                        ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                // Section: smart filters.
-                                ui.label(RichText::new("LIBRARY").size(9.5).strong().color(dim));
-                                for (fi, f) in [
-                                    SmartFilter::All,
-                                    SmartFilter::Last7Days,
-                                    SmartFilter::Favorites,
-                                    SmartFilter::OpenFiles,
-                                    SmartFilter::Trash,
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    let selected = self.selection == SidebarSelection::Filter(f);
-                                    let label =
-                                        RichText::new(format!("{}  {}", f.icon(), f.title()))
-                                            .size(15.0)
-                                            .color(if selected {
-                                                self.theme.text_bright()
-                                            } else {
-                                                row_text
-                                            });
-                                    let resp = full_width_row(
-                                        ui,
-                                        egui::Id::new(("filter-row", fi)),
-                                        egui::Sense::click(),
-                                        24.0,
-                                        selected,
-                                        None,
-                                        |child| full_width_row_label(child, label),
+                    let mut group_area = ScrollArea::vertical().auto_shrink([false, false]);
+                    if let Some(y) = self.group_scroll_next.take() {
+                        group_area = group_area.vertical_scroll_offset(y);
+                    }
+                    let scroll = group_area.show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        // Section: smart filters.
+                        ui.label(RichText::new("LIBRARY").size(9.5).strong().color(dim));
+                        for (fi, f) in [
+                            SmartFilter::All,
+                            SmartFilter::Last7Days,
+                            SmartFilter::Favorites,
+                            SmartFilter::OpenFiles,
+                            SmartFilter::Trash,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let selected = self.selection == SidebarSelection::Filter(f);
+                            let label = RichText::new(format!("{}  {}", f.icon(), f.title()))
+                                .size(15.0)
+                                .color(if selected {
+                                    self.theme.text_bright()
+                                } else {
+                                    row_text
+                                });
+                            let resp = full_width_row(
+                                ui,
+                                egui::Id::new(("filter-row", fi)),
+                                egui::Sense::click(),
+                                24.0,
+                                selected,
+                                None,
+                                |child| full_width_row_label(child, label),
+                            );
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                action = Some(TreeAction::Select(SidebarSelection::Filter(f)));
+                            }
+                        }
+                        ui.add_space(8.0);
+                        for section in Self::visible_sections() {
+                            // Section header doubles as the drop target for
+                            // the section top level (un-nest to the end).
+                            let header_resp = ui
+                                .horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(section.sidebar_title().to_uppercase())
+                                            .size(9.5)
+                                            .strong()
+                                            .color(dim),
                                     );
-                                    if resp.hovered() {
-                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if resp.clicked() {
-                                        action =
-                                            Some(TreeAction::Select(SidebarSelection::Filter(f)));
-                                    }
-                                }
-                                ui.add_space(8.0);
-                                for section in Self::visible_sections() {
-                                    // Section header doubles as the drop target for
-                                    // the section top level (un-nest to the end).
-                                    let header_resp = ui
-                                        .horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(
-                                                    section.sidebar_title().to_uppercase(),
-                                                )
-                                                .size(9.5)
-                                                .strong()
-                                                .color(dim),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new(icon::PLUS)
-                                                                    .size(14.0)
-                                                                    .color(dim),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .on_hover_text(format!(
-                                                            "New group in {}",
-                                                            section.title()
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        action =
-                                                            Some(TreeAction::NewGroup(section));
-                                                    }
-                                                },
-                                            );
-                                        })
-                                        .response;
-                                    {
-                                        // Onto-header = move to top level, end.
-                                        let header_target = |d: usize| -> Option<usize> {
-                                            let g = self.groups.get(d)?;
-                                            if g.section != section {
-                                                return None;
-                                            }
-                                            let cur = self.group_children(section, None);
-                                            let noop = g.parent.is_none() && cur.last() == Some(&d);
-                                            if noop {
-                                                return None;
-                                            }
-                                            Some(cur.iter().filter(|c| **c != d).count())
-                                        };
-                                        // Geometry-gated like the rows below: the
-                                        // tooltip ghost occludes the header for
-                                        // hit-testing mid-drag.
-                                        if let Some(p) = ui.ctx().pointer_interact_pos() {
-                                            if header_resp.rect.contains(p) {
-                                                if let Some(dragged) =
-                                                    egui::DragAndDrop::payload::<GroupPayload>(
-                                                        ui.ctx(),
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(icon::PLUS)
+                                                            .size(14.0)
+                                                            .color(dim),
                                                     )
-                                                {
-                                                    if header_target(dragged.0).is_some() {
-                                                        ui.painter().rect_stroke(
-                                                            header_resp.rect.expand(2.0),
-                                                            4.0,
-                                                            egui::Stroke::new(
-                                                                1.5_f32,
-                                                                self.theme.accent(),
-                                                            ),
-                                                            egui::StrokeKind::Outside,
-                                                        );
-                                                    }
-                                                }
-                                                if ui.ctx().input(|i| i.pointer.any_released()) {
-                                                    if let Some(dragged) =
-                                                        egui::DragAndDrop::take_payload::<
-                                                            GroupPayload,
-                                                        >(
-                                                            ui.ctx()
-                                                        )
-                                                    {
-                                                        if let Some(k) = header_target(dragged.0) {
-                                                            drop_request =
-                                                                Some((dragged.0, None, k));
-                                                        }
-                                                    }
-                                                }
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "New group in {}",
+                                                    section.title()
+                                                ))
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::NewGroup(section));
                                             }
-                                        } else if let Some(dragged) =
-                                            header_resp.dnd_release_payload::<GroupPayload>()
+                                        },
+                                    );
+                                })
+                                .response;
+                            {
+                                // Onto-header = move to top level, end.
+                                let header_target = |d: usize| -> Option<usize> {
+                                    let g = self.groups.get(d)?;
+                                    if g.section != section {
+                                        return None;
+                                    }
+                                    let cur = self.group_children(section, None);
+                                    let noop = g.parent.is_none() && cur.last() == Some(&d);
+                                    if noop {
+                                        return None;
+                                    }
+                                    Some(cur.iter().filter(|c| **c != d).count())
+                                };
+                                // Geometry-gated like the rows below: the
+                                // tooltip ghost occludes the header for
+                                // hit-testing mid-drag.
+                                if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                    if header_resp.rect.contains(p) {
+                                        if let Some(dragged) =
+                                            egui::DragAndDrop::payload::<GroupPayload>(ui.ctx())
                                         {
-                                            if let Some(k) = header_target(dragged.0) {
-                                                drop_request = Some((dragged.0, None, k));
+                                            if header_target(dragged.0).is_some() {
+                                                ui.painter().rect_stroke(
+                                                    header_resp.rect.expand(2.0),
+                                                    4.0,
+                                                    egui::Stroke::new(1.5_f32, self.theme.accent()),
+                                                    egui::StrokeKind::Outside,
+                                                );
+                                            }
+                                        }
+                                        if ui.ctx().input(|i| i.pointer.any_released()) {
+                                            if let Some(dragged) =
+                                                egui::DragAndDrop::take_payload::<GroupPayload>(
+                                                    ui.ctx(),
+                                                )
+                                            {
+                                                if let Some(k) = header_target(dragged.0) {
+                                                    drop_request = Some((dragged.0, None, k));
+                                                }
                                             }
                                         }
                                     }
-                                    let flat = self.flatten_section_groups(section);
-                                    for (gi, depth) in flat.iter().copied() {
-                                        let (name, expanded, has_children) = self
-                                            .groups
-                                            .get(gi)
-                                            .map(|g| {
-                                                (
-                                                    g.name.clone(),
-                                                    g.expanded,
-                                                    !self
-                                                        .group_children(g.section, Some(gi))
-                                                        .is_empty(),
+                                } else if let Some(dragged) =
+                                    header_resp.dnd_release_payload::<GroupPayload>()
+                                {
+                                    if let Some(k) = header_target(dragged.0) {
+                                        drop_request = Some((dragged.0, None, k));
+                                    }
+                                }
+                            }
+                            let flat = self.flatten_section_groups(section);
+                            for (gi, depth) in flat.iter().copied() {
+                                let (name, expanded, has_children) = self
+                                    .groups
+                                    .get(gi)
+                                    .map(|g| {
+                                        (
+                                            g.name.clone(),
+                                            g.expanded,
+                                            !self.group_children(g.section, Some(gi)).is_empty(),
+                                        )
+                                    })
+                                    .unwrap_or_else(|| ("?".to_string(), false, false));
+                                let selected = self.selection == SidebarSelection::Group(gi)
+                                    || self.group_has_selection(gi);
+                                let group_sheet_count = self
+                                    .sheets
+                                    .iter()
+                                    .filter(|s| !s.trashed && s.group == Some(gi))
+                                    .count();
+                                // A single click-and-drag interaction covers the
+                                // row, so egui applies its press-then-decide
+                                // grace: plain clicks select, real drags move.
+                                let drag_id = egui::Id::new(("group-drag", gi));
+                                // Inline rename: the row being renamed shows
+                                // a text field instead of its label.
+                                let renaming = self.group_rename.as_deref()
+                                    == self.groups.get(gi).map(|g| g.id.as_str());
+                                let rename_id = egui::Id::new("group_rename_field");
+                                let bright = self.theme.text_bright();
+                                let style = self.group_style(gi);
+                                let glyph = group_icon_glyph(style.icon.as_deref());
+                                let style_color = style
+                                    .color
+                                    .as_deref()
+                                    .and_then(Self::present_color_from_hex);
+                                let selected_fill = if selected { style_color } else { None };
+                                let row_fg = if selected {
+                                    style_color.map(contrasting_text).unwrap_or(bright)
+                                } else {
+                                    style_color
+                                        .map(|c| readable_group_color(c, self.theme.bg_sidebar()))
+                                        .unwrap_or(row_text)
+                                };
+                                // Caret clicks toggle; everything else selects.
+                                // (Caret edge derived from the row geometry;
+                                // kept in sync with the 24px row height and
+                                // indent below.)
+                                let caret_left = ui.available_rect_before_wrap().min.x;
+                                let caret_right = caret_left + depth as f32 * 14.0 + 14.0;
+                                // Whether the group name is clipped with an
+                                // ellipsis (set inside the row closure).
+                                let mut name_clipped = false;
+                                let mut resp = full_width_row(
+                                    ui,
+                                    drag_id,
+                                    egui::Sense::click_and_drag(),
+                                    24.0,
+                                    selected,
+                                    selected_fill,
+                                    |child| {
+                                        if renaming {
+                                            child.spacing_mut().item_spacing.x = 2.0;
+                                            child.add_space(depth as f32 * 14.0);
+                                            child.add_space(14.0);
+                                            child.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut self.group_rename_draft,
                                                 )
-                                            })
-                                            .unwrap_or_else(|| ("?".to_string(), false, false));
-                                        let selected = self.selection
-                                            == SidebarSelection::Group(gi)
-                                            || self.group_has_selection(gi);
-                                        let group_sheet_count = self
-                                            .sheets
-                                            .iter()
-                                            .filter(|s| !s.trashed && s.group == Some(gi))
-                                            .count();
-                                        // A single click-and-drag interaction covers the
-                                        // row, so egui applies its press-then-decide
-                                        // grace: plain clicks select, real drags move.
-                                        let drag_id = egui::Id::new(("group-drag", gi));
-                                        // Inline rename: the row being renamed shows
-                                        // a text field instead of its label.
-                                        let renaming = self.group_rename.as_deref()
-                                            == self.groups.get(gi).map(|g| g.id.as_str());
-                                        let rename_id = egui::Id::new("group_rename_field");
-                                        let bright = self.theme.text_bright();
-                                        let style = self.group_style(gi);
-                                        let glyph = group_icon_glyph(style.icon.as_deref());
-                                        let style_color = style
-                                            .color
-                                            .as_deref()
-                                            .and_then(Self::present_color_from_hex);
-                                        let selected_fill =
-                                            if selected { style_color } else { None };
-                                        let row_fg = if selected {
-                                            style_color.map(contrasting_text).unwrap_or(bright)
+                                                .id(rename_id)
+                                                .frame(egui::Frame::NONE)
+                                                .text_color(row_fg)
+                                                .hint_text("Group name")
+                                                .desired_width(f32::INFINITY),
+                                            );
+                                            // Focus now that the widget
+                                            // exists, then select-all so
+                                            // typing replaces the default.
+                                            if self.group_rename_focus {
+                                                self.group_rename_focus = false;
+                                                child.memory_mut(|m| m.request_focus(rename_id));
+                                                let len = self.group_rename_draft.chars().count();
+                                                if let Some(mut state) = egui::TextEdit::load_state(
+                                                    child.ctx(),
+                                                    rename_id,
+                                                ) {
+                                                    state.cursor.set_char_range(Some(
+                                                        egui::text::CCursorRange::two(
+                                                            egui::text::CCursor::new(0),
+                                                            egui::text::CCursor::new(len),
+                                                        ),
+                                                    ));
+                                                    egui::TextEdit::store_state(
+                                                        child.ctx(),
+                                                        rename_id,
+                                                        state,
+                                                    );
+                                                }
+                                            }
+                                            return;
+                                        }
+                                        child.spacing_mut().item_spacing.x = 2.0;
+                                        child.add_space(depth as f32 * 14.0);
+                                        if has_children {
+                                            let caret = if expanded {
+                                                icon::CARET_DOWN
+                                            } else {
+                                                icon::CARET_RIGHT
+                                            };
+                                            full_width_row_label(
+                                                child,
+                                                RichText::new(caret).size(14.0).color(row_fg),
+                                            );
                                         } else {
-                                            style_color
-                                                .map(|c| {
-                                                    readable_group_color(c, self.theme.bg_sidebar())
-                                                })
-                                                .unwrap_or(row_text)
-                                        };
-                                        // Caret clicks toggle; everything else selects.
-                                        // (Caret edge derived from the row geometry;
-                                        // kept in sync with the 24px row height and
-                                        // indent below.)
-                                        let caret_left = ui.available_rect_before_wrap().min.x;
-                                        let caret_right = caret_left + depth as f32 * 14.0 + 14.0;
-                                        // Whether the group name is clipped with an
-                                        // ellipsis (set inside the row closure).
-                                        let mut name_clipped = false;
-                                        let mut resp = full_width_row(
-                                            ui,
-                                            drag_id,
-                                            egui::Sense::click_and_drag(),
-                                            24.0,
-                                            selected,
-                                            selected_fill,
-                                            |child| {
-                                                if renaming {
-                                                    child.spacing_mut().item_spacing.x = 2.0;
-                                                    child.add_space(depth as f32 * 14.0);
-                                                    child.add_space(14.0);
-                                                    child.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.group_rename_draft,
-                                                        )
-                                                        .id(rename_id)
-                                                        .frame(false)
-                                                        .text_color(row_fg)
-                                                        .hint_text("Group name")
-                                                        .desired_width(f32::INFINITY),
-                                                    );
-                                                    // Focus now that the widget
-                                                    // exists, then select-all so
-                                                    // typing replaces the default.
-                                                    if self.group_rename_focus {
-                                                        self.group_rename_focus = false;
-                                                        child.memory_mut(|m| {
-                                                            m.request_focus(rename_id)
-                                                        });
-                                                        let len =
-                                                            self.group_rename_draft.chars().count();
-                                                        if let Some(mut state) =
-                                                            egui::TextEdit::load_state(
-                                                                child.ctx(),
-                                                                rename_id,
-                                                            )
-                                                        {
-                                                            state.cursor.set_char_range(Some(
-                                                                egui::text::CCursorRange::two(
-                                                                    egui::text::CCursor::new(0),
-                                                                    egui::text::CCursor::new(len),
-                                                                ),
-                                                            ));
-                                                            egui::TextEdit::store_state(
-                                                                child.ctx(),
-                                                                rename_id,
-                                                                state,
-                                                            );
-                                                        }
-                                                    }
-                                                    return;
-                                                }
-                                                child.spacing_mut().item_spacing.x = 2.0;
-                                                child.add_space(depth as f32 * 14.0);
-                                                if has_children {
-                                                    let caret = if expanded {
-                                                        icon::CARET_DOWN
-                                                    } else {
-                                                        icon::CARET_RIGHT
-                                                    };
-                                                    full_width_row_label(
-                                                        child,
-                                                        RichText::new(caret)
-                                                            .size(14.0)
-                                                            .color(row_fg),
-                                                    );
-                                                } else {
-                                                    child.add_space(14.0);
-                                                }
-                                                // Long names truncate with an ellipsis
-                                                // instead of spilling past the row
-                                                // highlight; the full name shows on
-                                                // hover (tooltips wait ~0.5s).
-                                                let full_label = format!("{}  {}", glyph, name);
-                                                let label_color = row_fg;
-                                                let room = child.available_width() - 4.0;
-                                                let full_width = child.fonts(|f| {
-                                                    f.layout(
-                                                        full_label.clone(),
-                                                        egui::FontId::proportional(15.0),
-                                                        label_color,
-                                                        f32::INFINITY,
-                                                    )
-                                                    .rect
-                                                    .width()
-                                                });
-                                                name_clipped = full_width > room;
-                                                let mut group_label = egui::Label::new(
-                                                    RichText::new(full_label)
-                                                        .size(15.0)
-                                                        .color(label_color),
-                                                )
-                                                .selectable(false)
-                                                .sense(egui::Sense::hover());
-                                                if name_clipped {
-                                                    group_label = group_label.truncate();
-                                                }
-                                                child.add(group_label);
-                                                child.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.add_space(6.0);
-                                                        ui.label(
-                                                            RichText::new(
-                                                                group_sheet_count.to_string(),
-                                                            )
-                                                            .size(9.5)
-                                                            .color(if selected {
-                                                                row_fg
-                                                            } else {
-                                                                dim
-                                                            }),
-                                                        );
-                                                    },
+                                            child.add_space(14.0);
+                                        }
+                                        // Long names truncate with an ellipsis
+                                        // instead of spilling past the row
+                                        // highlight; the full name shows on
+                                        // hover (tooltips wait ~0.5s).
+                                        let full_label = format!("{}  {}", glyph, name);
+                                        let label_color = row_fg;
+                                        let room = child.available_width() - 4.0;
+                                        let full_width = child.fonts_mut(|f| {
+                                            f.layout(
+                                                full_label.clone(),
+                                                egui::FontId::proportional(15.0),
+                                                label_color,
+                                                f32::INFINITY,
+                                            )
+                                            .rect
+                                            .width()
+                                        });
+                                        name_clipped = full_width > room;
+                                        let mut group_label = egui::Label::new(
+                                            RichText::new(full_label).size(15.0).color(label_color),
+                                        )
+                                        .selectable(false)
+                                        .sense(egui::Sense::hover());
+                                        if name_clipped {
+                                            group_label = group_label.truncate();
+                                        }
+                                        child.add(group_label);
+                                        child.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(group_sheet_count.to_string())
+                                                        .size(9.5)
+                                                        .color(if selected { row_fg } else { dim }),
                                                 );
                                             },
                                         );
-                                        let in_caret = has_children
-                                            && ui.ctx().pointer_interact_pos().is_some_and(|p| {
-                                                resp.rect.contains(p) && p.x < caret_right
-                                            });
-                                        if in_caret {
-                                            resp = resp.on_hover_text(if expanded {
-                                                "Collapse group"
-                                            } else {
-                                                "Expand group"
-                                            });
-                                        } else if name_clipped {
-                                            resp = resp.on_hover_text(name.clone());
+                                    },
+                                );
+                                let in_caret = has_children
+                                    && ui.ctx().pointer_interact_pos().is_some_and(|p| {
+                                        resp.rect.contains(p) && p.x < caret_right
+                                    });
+                                if in_caret {
+                                    resp = resp.on_hover_text(if expanded {
+                                        "Collapse group"
+                                    } else {
+                                        "Expand group"
+                                    });
+                                } else if name_clipped {
+                                    resp = resp.on_hover_text(name.clone());
+                                }
+                                if resp.clicked() {
+                                    action = Some(if in_caret {
+                                        TreeAction::Toggle(gi)
+                                    } else {
+                                        TreeAction::Select(SidebarSelection::Group(gi))
+                                    });
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Rename group").clicked() {
+                                        action = Some(TreeAction::RenameGroup(gi));
+                                        ui.close();
+                                    }
+                                    if ui.button("New subgroup here").clicked() {
+                                        action = Some(TreeAction::NewSubgroup(gi));
+                                        ui.close();
+                                    }
+                                    let style = self.group_style(gi);
+                                    ui.menu_button("Icon", |ui| {
+                                        if ui
+                                            .button(format!("{}  Default folder", icon::FOLDER))
+                                            .clicked()
+                                        {
+                                            action = Some(TreeAction::SetGroupIcon(gi, None));
+                                            ui.close();
                                         }
-                                        if resp.clicked() {
-                                            action = Some(if in_caret {
-                                                TreeAction::Toggle(gi)
-                                            } else {
-                                                TreeAction::Select(SidebarSelection::Group(gi))
-                                            });
-                                        }
-                                        resp.context_menu(|ui| {
-                                            if ui.button("Rename group").clicked() {
-                                                action = Some(TreeAction::RenameGroup(gi));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("New subgroup here").clicked() {
-                                                action = Some(TreeAction::NewSubgroup(gi));
-                                                ui.close_menu();
-                                            }
-                                            let style = self.group_style(gi);
-                                            ui.menu_button("Icon", |ui| {
-                                                if ui
-                                                    .button(format!(
-                                                        "{}  Default folder",
-                                                        icon::FOLDER
-                                                    ))
-                                                    .clicked()
-                                                {
-                                                    action =
-                                                        Some(TreeAction::SetGroupIcon(gi, None));
-                                                    ui.close_menu();
-                                                }
-                                                for (key, glyph, label) in GROUP_ICONS {
-                                                    let current =
-                                                        style.icon.as_deref() == Some(key);
-                                                    if ui
-                                                        .button(format!(
-                                                            "{glyph}  {label}{}",
-                                                            if current {
-                                                                format!("  {}", icon::CHECK)
-                                                            } else {
-                                                                String::new()
-                                                            }
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        action = Some(TreeAction::SetGroupIcon(
-                                                            gi,
-                                                            Some(key.to_string()),
-                                                        ));
-                                                        ui.close_menu();
+                                        for (key, glyph, label) in GROUP_ICONS {
+                                            let current = style.icon.as_deref() == Some(key);
+                                            if ui
+                                                .button(format!(
+                                                    "{glyph}  {label}{}",
+                                                    if current {
+                                                        format!("  {}", icon::CHECK)
+                                                    } else {
+                                                        String::new()
                                                     }
-                                                }
-                                            });
-                                            ui.menu_button("Color", |ui| {
-                                                if ui.button("No color").clicked() {
-                                                    action =
-                                                        Some(TreeAction::SetGroupColor(gi, None));
-                                                    ui.close_menu();
-                                                }
-                                                for (hex, label) in GROUP_COLORS {
-                                                    let c = Self::present_color_from_hex(hex)
-                                                        .unwrap_or(Color32::GRAY);
-                                                    let current =
-                                                        style.color.as_deref() == Some(hex);
-                                                    if ui
-                                                        .button(
-                                                            RichText::new(format!(
-                                                                "{}  {label}{}",
-                                                                icon::CIRCLE,
-                                                                if current {
-                                                                    format!("  {}", icon::CHECK)
-                                                                } else {
-                                                                    String::new()
-                                                                }
-                                                            ))
-                                                            .color(readable_group_color(
-                                                                c,
-                                                                self.theme.bg_panel(),
-                                                            )),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        action = Some(TreeAction::SetGroupColor(
-                                                            gi,
-                                                            Some(hex.to_string()),
-                                                        ));
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
-                                            ui.menu_button("Sort sheets", |ui| {
-                                                for sort in [
-                                                    GroupSort::Manual,
-                                                    GroupSort::Title,
-                                                    GroupSort::Modified,
-                                                    GroupSort::Created,
-                                                ] {
-                                                    let current = style.sort == sort;
-                                                    if ui
-                                                        .button(format!(
-                                                            "{}{}",
-                                                            sort.title(),
-                                                            if current {
-                                                                format!("  {}", icon::CHECK)
-                                                            } else {
-                                                                String::new()
-                                                            }
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        action = Some(TreeAction::SetGroupSort(
-                                                            gi, sort,
-                                                        ));
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
-                                            ui.separator();
-                                            if ui.button("Delete group").clicked() {
-                                                action = Some(TreeAction::DeleteGroup(gi));
-                                                ui.close_menu();
-                                            }
-                                        });
-                                        if resp.hovered() {
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                        // Inline rename keys: Enter commits (blank
-                                        // reverts), Esc cancels, clicking away
-                                        // abandons. The field surrenders focus on
-                                        // commit/cancel so no dangling focus id
-                                        // outlives the editor.
-                                        if renaming {
-                                            let enter =
-                                                ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                            let esc =
-                                                ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                            if esc {
-                                                self.group_rename = None;
-                                                ui.memory_mut(|m| m.surrender_focus(rename_id));
-                                            } else if enter {
-                                                let draft =
-                                                    std::mem::take(&mut self.group_rename_draft);
-                                                self.group_rename = None;
-                                                ui.memory_mut(|m| m.surrender_focus(rename_id));
-                                                self.commit_group_rename(gi, &draft);
-                                            } else if resp.lost_focus() {
-                                                self.group_rename = None;
+                                                ))
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::SetGroupIcon(
+                                                    gi,
+                                                    Some(key.to_string()),
+                                                ));
+                                                ui.close();
                                             }
                                         }
-                                        // Drags engage with egui's grace (only after
-                                        // real movement), so clicks stay clicks.
-                                        if ui.ctx().is_being_dragged(drag_id) {
-                                            egui::DragAndDrop::set_payload(
-                                                ui.ctx(),
-                                                GroupPayload(gi),
-                                            );
-                                            Self::drag_ghost(ui, drag_id, |ui| {
-                                                let style = self.group_style(gi);
-                                                ui.label(
+                                    });
+                                    ui.menu_button("Color", |ui| {
+                                        if ui.button("No color").clicked() {
+                                            action = Some(TreeAction::SetGroupColor(gi, None));
+                                            ui.close();
+                                        }
+                                        for (hex, label) in GROUP_COLORS {
+                                            let c = Self::present_color_from_hex(hex)
+                                                .unwrap_or(Color32::GRAY);
+                                            let current = style.color.as_deref() == Some(hex);
+                                            if ui
+                                                .button(
                                                     RichText::new(format!(
-                                                        "{}  {}",
-                                                        group_icon_glyph(style.icon.as_deref()),
-                                                        name
+                                                        "{}  {label}{}",
+                                                        icon::CIRCLE,
+                                                        if current {
+                                                            format!("  {}", icon::CHECK)
+                                                        } else {
+                                                            String::new()
+                                                        }
                                                     ))
-                                                    .size(15.0)
-                                                    .color(self.theme.text_bright()),
-                                                );
-                                            });
+                                                    .color(readable_group_color(
+                                                        c,
+                                                        self.theme.bg_panel(),
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::SetGroupColor(
+                                                    gi,
+                                                    Some(hex.to_string()),
+                                                ));
+                                                ui.close();
+                                            }
                                         }
-                                        // Row zones: top third inserts before the row,
-                                        // middle third nests into it, bottom third
-                                        // inserts after it. The highlight always
-                                        // marks exactly where the drop lands.
-                                        let zone_at = |p: egui::Pos2| {
-                                            Self::drop_zone(
-                                                resp.rect.top(),
-                                                resp.rect.height(),
-                                                p.y,
-                                                true,
-                                            )
-                                        };
-                                        let zone_target =
-                                    |d: usize,
-                                     zone: DropZone|
-                                     -> Option<(Option<usize>, usize)> {
+                                    });
+                                    ui.menu_button("Sort sheets", |ui| {
+                                        for sort in [
+                                            GroupSort::Manual,
+                                            GroupSort::Title,
+                                            GroupSort::Modified,
+                                            GroupSort::Created,
+                                        ] {
+                                            let current = style.sort == sort;
+                                            if ui
+                                                .button(format!(
+                                                    "{}{}",
+                                                    sort.title(),
+                                                    if current {
+                                                        format!("  {}", icon::CHECK)
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                ))
+                                                .clicked()
+                                            {
+                                                action = Some(TreeAction::SetGroupSort(gi, sort));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                    ui.separator();
+                                    if ui.button("Delete group").clicked() {
+                                        action = Some(TreeAction::DeleteGroup(gi));
+                                        ui.close();
+                                    }
+                                });
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                // Inline rename keys: Enter commits (blank
+                                // reverts), Esc cancels, clicking away
+                                // abandons. The field surrenders focus on
+                                // commit/cancel so no dangling focus id
+                                // outlives the editor.
+                                if renaming {
+                                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                    if esc {
+                                        self.group_rename = None;
+                                        ui.memory_mut(|m| m.surrender_focus(rename_id));
+                                    } else if enter {
+                                        let draft = std::mem::take(&mut self.group_rename_draft);
+                                        self.group_rename = None;
+                                        ui.memory_mut(|m| m.surrender_focus(rename_id));
+                                        self.commit_group_rename(gi, &draft);
+                                    } else if resp.lost_focus() {
+                                        self.group_rename = None;
+                                    }
+                                }
+                                // Drags engage with egui's grace (only after
+                                // real movement), so clicks stay clicks.
+                                if ui.ctx().is_being_dragged(drag_id) {
+                                    egui::DragAndDrop::set_payload(ui.ctx(), GroupPayload(gi));
+                                    Self::drag_ghost(ui, drag_id, |ui| {
+                                        let style = self.group_style(gi);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}  {}",
+                                                group_icon_glyph(style.icon.as_deref()),
+                                                name
+                                            ))
+                                            .size(15.0)
+                                            .color(self.theme.text_bright()),
+                                        );
+                                    });
+                                }
+                                // Row zones: top third inserts before the row,
+                                // middle third nests into it, bottom third
+                                // inserts after it. The highlight always
+                                // marks exactly where the drop lands.
+                                let zone_at = |p: egui::Pos2| {
+                                    Self::drop_zone(resp.rect.top(), resp.rect.height(), p.y, true)
+                                };
+                                let zone_target =
+                                    |d: usize, zone: DropZone| -> Option<(Option<usize>, usize)> {
                                         match zone {
-                                            DropZone::Before => self
-                                                .group_sibling_target(
-                                                    section, gi, d, false,
-                                                ),
-                                            DropZone::After => self
-                                                .group_sibling_target(
-                                                    section, gi, d, true,
-                                                ),
-                                            DropZone::Onto => self
-                                                .group_nest_target(
-                                                    section, gi, d,
-                                                ),
+                                            DropZone::Before => {
+                                                self.group_sibling_target(section, gi, d, false)
+                                            }
+                                            DropZone::After => {
+                                                self.group_sibling_target(section, gi, d, true)
+                                            }
+                                            DropZone::Onto => {
+                                                self.group_nest_target(section, gi, d)
+                                            }
                                         }
                                     };
-                                        // Geometry-gated like the sheet cards above:
-                                        // the tooltip ghost occludes the rows for
-                                        // hit-testing, so `dnd_*_payload` never
-                                        // fires mid-drag. Test the pointer against
-                                        // this row's own rect instead.
-                                        if let Some(p) = ui.ctx().pointer_interact_pos() {
-                                            if resp.rect.contains(p) {
-                                                if let Some(dragged) =
-                                                    egui::DragAndDrop::payload::<GroupPayload>(
-                                                        ui.ctx(),
-                                                    )
-                                                {
-                                                    let zone = zone_at(p);
-                                                    if zone_target(dragged.0, zone).is_some() {
-                                                        mark = Some((resp.rect, zone));
-                                                    }
-                                                }
-                                                if ui.ctx().input(|i| i.pointer.any_released()) {
-                                                    if let Some(dragged) =
-                                                        egui::DragAndDrop::take_payload::<
-                                                            GroupPayload,
-                                                        >(
-                                                            ui.ctx()
-                                                        )
-                                                    {
-                                                        let zone = zone_at(p);
-                                                        if let Some((np, k)) =
-                                                            zone_target(dragged.0, zone)
-                                                        {
-                                                            drop_request = Some((dragged.0, np, k));
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else if let Some(dragged) =
-                                            resp.dnd_release_payload::<GroupPayload>()
+                                // Geometry-gated like the sheet cards above:
+                                // the tooltip ghost occludes the rows for
+                                // hit-testing, so `dnd_*_payload` never
+                                // fires mid-drag. Test the pointer against
+                                // this row's own rect instead.
+                                if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                    if resp.rect.contains(p) {
+                                        if let Some(dragged) =
+                                            egui::DragAndDrop::payload::<GroupPayload>(ui.ctx())
                                         {
-                                            // No pointer position (touch release):
-                                            // fall back to nesting.
-                                            if let Some((np, k)) =
-                                                self.group_nest_target(section, gi, dragged.0)
-                                            {
-                                                drop_request = Some((dragged.0, np, k));
+                                            let zone = zone_at(p);
+                                            if zone_target(dragged.0, zone).is_some() {
+                                                mark = Some((resp.rect, zone));
                                             }
                                         }
-                                        if resp.hovered() {
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        if ui.ctx().input(|i| i.pointer.any_released()) {
+                                            if let Some(dragged) =
+                                                egui::DragAndDrop::take_payload::<GroupPayload>(
+                                                    ui.ctx(),
+                                                )
+                                            {
+                                                let zone = zone_at(p);
+                                                if let Some((np, k)) = zone_target(dragged.0, zone)
+                                                {
+                                                    drop_request = Some((dragged.0, np, k));
+                                                }
+                                            }
                                         }
                                     }
-                                    ui.add_space(8.0);
-                                }
-                                if let Some((rect, zone)) = mark {
-                                    let stroke = egui::Stroke::new(2.0_f32, self.theme.accent());
-                                    match zone {
-                                        DropZone::Before => {
-                                            ui.painter().line_segment(
-                                                [
-                                                    egui::Pos2::new(rect.left() + 6.0, rect.top()),
-                                                    egui::Pos2::new(rect.right() - 6.0, rect.top()),
-                                                ],
-                                                stroke,
-                                            );
-                                        }
-                                        DropZone::After => {
-                                            ui.painter().line_segment(
-                                                [
-                                                    egui::Pos2::new(
-                                                        rect.left() + 6.0,
-                                                        rect.bottom(),
-                                                    ),
-                                                    egui::Pos2::new(
-                                                        rect.right() - 6.0,
-                                                        rect.bottom(),
-                                                    ),
-                                                ],
-                                                stroke,
-                                            );
-                                        }
-                                        DropZone::Onto => {
-                                            ui.painter().rect_stroke(
-                                                rect.expand(1.0),
-                                                4.0,
-                                                stroke,
-                                                egui::StrokeKind::Outside,
-                                            );
-                                        }
-                                    }
-                                }
-                                ui.separator();
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!(
-                                                "{}  New from template…",
-                                                icon::SPARKLE
-                                            ))
-                                            .small()
-                                            .color(self.theme.text_dim()),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
+                                } else if let Some(dragged) =
+                                    resp.dnd_release_payload::<GroupPayload>()
                                 {
-                                    self.templates_open = true;
+                                    // No pointer position (touch release):
+                                    // fall back to nesting.
+                                    if let Some((np, k)) =
+                                        self.group_nest_target(section, gi, dragged.0)
+                                    {
+                                        drop_request = Some((dragged.0, np, k));
+                                    }
                                 }
-                                if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}  Import manuscript…",
-                                            icon::FILE_DOC
-                                        ))
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
+                        if let Some((rect, zone)) = mark {
+                            let stroke = egui::Stroke::new(2.0_f32, self.theme.accent());
+                            match zone {
+                                DropZone::Before => {
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::Pos2::new(rect.left() + 6.0, rect.top()),
+                                            egui::Pos2::new(rect.right() - 6.0, rect.top()),
+                                        ],
+                                        stroke,
+                                    );
+                                }
+                                DropZone::After => {
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::Pos2::new(rect.left() + 6.0, rect.bottom()),
+                                            egui::Pos2::new(rect.right() - 6.0, rect.bottom()),
+                                        ],
+                                        stroke,
+                                    );
+                                }
+                                DropZone::Onto => {
+                                    ui.painter().rect_stroke(
+                                        rect.expand(1.0),
+                                        4.0,
+                                        stroke,
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!("{}  New from template…", icon::SPARKLE))
                                         .small()
                                         .color(self.theme.text_dim()),
-                                    )
-                                    .frame(false),
                                 )
-                                .on_hover_text(
-                                    "Open a Word, OpenDocument, RTF, HTML or EPUB file as a sheet",
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            self.templates_open = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}  Import manuscript…",
+                                        icon::FILE_DOC
+                                    ))
+                                    .small()
+                                    .color(self.theme.text_dim()),
                                 )
-                                .clicked()
-                            {
-                                self.import_manuscript_dialog();
-                            }
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(icon::CIRCLE)
-                                            .size(9.0)
-                                            .color(Color32::from_rgb(0x4f, 0xa8, 0x64)),
-                                    );
-                                    ui.label(
-                                        RichText::new("Changes saved")
-                                            .small()
-                                            .color(self.theme.text_dim()),
-                                    );
-                                });
-                            });
+                                .frame(false),
+                            )
+                            .on_hover_text(
+                                "Open a Word, OpenDocument, RTF, HTML or EPUB file as a sheet",
+                            )
+                            .clicked()
+                        {
+                            self.import_manuscript_dialog();
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(icon::CIRCLE)
+                                    .size(9.0)
+                                    .color(Color32::from_rgb(0x4f, 0xa8, 0x64)),
+                            );
+                            ui.label(
+                                RichText::new("Changes saved")
+                                    .small()
+                                    .color(self.theme.text_dim()),
+                            );
+                        });
+                    });
                     Self::autoscroll_while_dragging(
                         ctx,
                         &scroll,
                         egui::DragAndDrop::has_payload_of_type::<GroupPayload>(ctx),
+                        &mut self.group_scroll_next,
                     );
                     if let Some((dragged, np, k)) = drop_request {
                         self.move_group(dragged, np, k);
@@ -31677,18 +31678,15 @@ impl eframe::App for WritingApp {
                 },
             );
 
-        let _ = egui::SidePanel::left("sheets")
+        let _ = egui::Panel::left("sheets")
             .resizable(true)
-            .default_width(290.0)
-            .min_width(230.0)
-            .max_width(320.0)
+            .default_size(290.0)
+            .min_size(230.0)
+            .max_size(320.0)
             .frame(egui::Frame::new().fill(self.theme.bg_sheets()))
-            .show_animated(
-                ctx,
-                self.sheets_visible
-                    && chrome_visible
-                    && !self.zen_mode
-                    && !very_narrow_dashboard,
+            .show_animated_inside(
+                ui,
+                self.sheets_visible && chrome_visible && !self.zen_mode && !very_narrow_dashboard,
                 |ui| {
                     // Reserve the scrollbar lane inside the panel; otherwise
                     // the scroll area can expand the panel response by 8px
@@ -31847,11 +31845,14 @@ impl eframe::App for WritingApp {
                                                 GroupSort::Created,
                                             ] {
                                                 if ui
-                                                    .selectable_label(sort == option, option.title())
+                                                    .selectable_label(
+                                                        sort == option,
+                                                        option.title(),
+                                                    )
                                                     .clicked()
                                                 {
                                                     self.set_group_sort(g, option);
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                             }
                                         },
@@ -31912,17 +31913,9 @@ impl eframe::App for WritingApp {
                         visible
                             .iter()
                             .copied()
-                            .filter(|i| {
-                                self.sheets
-                                    .get(*i)
-                                    .map(|s| !s.material)
-                                    .unwrap_or(true)
-                            })
+                            .filter(|i| self.sheets.get(*i).map(|s| !s.material).unwrap_or(true))
                             .chain(visible.iter().copied().filter(|i| {
-                                self.sheets
-                                    .get(*i)
-                                    .map(|s| s.material)
-                                    .unwrap_or(false)
+                                self.sheets.get(*i).map(|s| s.material).unwrap_or(false)
                             }))
                             .collect()
                     } else {
@@ -31957,342 +31950,317 @@ impl eframe::App for WritingApp {
                     // below (true) or above it.
                     let mut mark: Option<(egui::Rect, bool)> = None;
                     let scroll_width = (ui.available_width() - 8.0).max(0.0);
-                    let scroll =
-                        ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .max_width(scroll_width)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                let mut material_header = false;
-                                for idx in display_visible.clone() {
-                                    let card = self.sheet_title_preview(idx);
-                                    let display_title = card.0.clone();
-                                    let preview = card.1.clone();
-                                    let selected = self.is_selected(idx);
-                                    let width = ui.available_width();
-                                    let (words, _) = self.sheet_metrics(idx);
-                                    let material = self
-                                        .sheets
-                                        .get(idx)
-                                        .map(|s| s.material)
-                                        .unwrap_or(false);
-                                    let favorite = self
-                                        .sheets
-                                        .get(idx)
-                                        .map(|s| s.favorite)
-                                        .unwrap_or(false);
-                                    if grouped_material && material && !material_header {
-                                        material_header = true;
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new("MATERIAL")
-                                                .size(9.2)
-                                                .strong()
-                                                .color(self.theme.text_faint()),
-                                        );
-                                        ui.add_space(2.0);
-                                    }
-                                    let reading = Self::reading_minutes(words);
-                                    let age = self
-                                        .sheets
-                                        .get(idx)
-                                        .map(|s| {
-                                            let at = s
-                                                .modified
-                                                .duration_since(UNIX_EPOCH)
-                                                .map(|d| d.as_secs())
-                                                .unwrap_or(0);
-                                            Self::snapshot_age(Self::now_secs(), at)
-                                        })
-                                        .unwrap_or_default();
-                                    let bg = if selected {
-                                        // Opaque: a translucent tint paints over whatever
-                                        // is behind it, and a second coat (selection, hover)
-                                        // doubles it into a fill the text cannot sit on.
-                                        flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
-                                    } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
-                                        self.theme.card_hover()
-                                    } else {
-                                        self.theme.bg_sheets()
-                                    };
-                                    let render_card = |ui: &mut egui::Ui| {
-                                        egui::Frame::new()
-                                            .fill(bg)
-                                            .corner_radius(10.0)
-                                            .inner_margin(egui::Margin {
-                                                left: 14,
-                                                right: 12,
-                                                top: 11,
-                                                bottom: 10,
-                                            })
-                                            .outer_margin(egui::Margin {
-                                                left: 8,
-                                                right: 8,
-                                                top: 3,
-                                                bottom: 3,
-                                            })
-                                            .show(ui, |ui| {
-                                                // The frame's own margins (14+12
-                                                // inner, 8+8 outer) come out of the
-                                                // row width. Subtracting less than
-                                                // all 42 made every card 2px wider
-                                                // than the list; over a long book
-                                                // that compounds into a wide gap
-                                                // between the list and the editor.
-                                                const CARD_CHROME: f32 = 42.0;
-                                                ui.set_min_width(width - CARD_CHROME);
-                                                ui.set_max_width(width - CARD_CHROME);
-                                                ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                                    ui.label(
-                                                        RichText::new(display_title.clone())
-                                                            .strong()
-                                                            .size(16.5)
-                                                            .color(self.theme.text_bright()),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(preview.clone())
-                                                            .size(12.5)
-                                                            .color(self.theme.text_faint()),
-                                                    );
-                                                    ui.add_space(2.0);
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new({
-                                                                let mut meta = format!(
-                                                                    "{words} words  ·  {} {reading} min",
-                                                                    icon::CLOCK
-                                                                );
-                                                                if favorite {
-                                                                    meta = format!(
-                                                                        "{} {meta}",
-                                                                        icon::STAR
-                                                                    );
-                                                                }
-                                                                if material {
-                                                                    meta.push_str(" · Material");
-                                                                }
-                                                                meta
-                                                            })
-                                                            .size(10.0)
-                                                            .color(if material {
-                                                                self.theme.accent()
-                                                            } else {
-                                                                self.theme.text_dim()
-                                                            }),
+                    let mut sheet_area = ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_width(scroll_width);
+                    if let Some(y) = self.sheet_scroll_next.take() {
+                        sheet_area = sheet_area.vertical_scroll_offset(y);
+                    }
+                    let scroll = sheet_area.show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let mut material_header = false;
+                        for idx in display_visible.clone() {
+                            let card = self.sheet_title_preview(idx);
+                            let display_title = card.0.clone();
+                            let preview = card.1.clone();
+                            let selected = self.is_selected(idx);
+                            let width = ui.available_width();
+                            let (words, _) = self.sheet_metrics(idx);
+                            let material =
+                                self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
+                            let favorite =
+                                self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
+                            if grouped_material && material && !material_header {
+                                material_header = true;
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("MATERIAL")
+                                        .size(9.2)
+                                        .strong()
+                                        .color(self.theme.text_faint()),
+                                );
+                                ui.add_space(2.0);
+                            }
+                            let reading = Self::reading_minutes(words);
+                            let age = self
+                                .sheets
+                                .get(idx)
+                                .map(|s| {
+                                    let at = s
+                                        .modified
+                                        .duration_since(UNIX_EPOCH)
+                                        .map(|d| d.as_secs())
+                                        .unwrap_or(0);
+                                    Self::snapshot_age(Self::now_secs(), at)
+                                })
+                                .unwrap_or_default();
+                            let bg = if selected {
+                                // Opaque: a translucent tint paints over whatever
+                                // is behind it, and a second coat (selection, hover)
+                                // doubles it into a fill the text cannot sit on.
+                                flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
+                            } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
+                                self.theme.card_hover()
+                            } else {
+                                self.theme.bg_sheets()
+                            };
+                            let render_card = |ui: &mut egui::Ui| {
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin {
+                                        left: 14,
+                                        right: 12,
+                                        top: 11,
+                                        bottom: 10,
+                                    })
+                                    .outer_margin(egui::Margin {
+                                        left: 8,
+                                        right: 8,
+                                        top: 3,
+                                        bottom: 3,
+                                    })
+                                    .show(ui, |ui| {
+                                        // The frame's own margins (14+12
+                                        // inner, 8+8 outer) come out of the
+                                        // row width. Subtracting less than
+                                        // all 42 made every card 2px wider
+                                        // than the list; over a long book
+                                        // that compounds into a wide gap
+                                        // between the list and the editor.
+                                        const CARD_CHROME: f32 = 42.0;
+                                        ui.set_min_width(width - CARD_CHROME);
+                                        ui.set_max_width(width - CARD_CHROME);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.label(
+                                                RichText::new(display_title.clone())
+                                                    .strong()
+                                                    .size(16.5)
+                                                    .color(self.theme.text_bright()),
+                                            );
+                                            ui.label(
+                                                RichText::new(preview.clone())
+                                                    .size(12.5)
+                                                    .color(self.theme.text_faint()),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new({
+                                                        let mut meta = format!(
+                                                            "{words} words  ·  {} {reading} min",
+                                                            icon::CLOCK
                                                         );
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                ui.label(
-                                                                    RichText::new(age.clone())
-                                                                        .size(10.0)
-                                                                        .color(
-                                                                            self.theme.text_faint(),
-                                                                        ),
-                                                                );
-                                                            },
-                                                        );
-                                                    });
-                                                });
-                                            })
-                                            .response
-                                    };
-                                    // One click-and-drag interaction for the whole card,
-                                    // so egui applies its press-then-decide grace:
-                                    // plain clicks select, real drags reorder.
-                                    let card_resp = render_card(ui);
-                                    let card_rect = card_resp.rect;
-                                    if selected {
-                                        ui.painter().rect_filled(
-                                            egui::Rect::from_min_size(
-                                                card_rect.left_top() + egui::vec2(2.0, 10.0),
-                                                egui::vec2(
-                                                    3.0,
-                                                    (card_rect.height() - 20.0).max(8.0),
-                                                ),
-                                            ),
-                                            1.5,
-                                            self.theme.accent(),
-                                        );
-                                    }
-                                    let resp = if dnd_enabled {
-                                        ui.interact(
-                                            card_rect,
-                                            egui::Id::new(("sheet-drag", idx)),
-                                            egui::Sense::click_and_drag(),
-                                        )
-                                    } else {
-                                        card_resp.interact(egui::Sense::click())
-                                    };
-                                    // Grace means is_being_dragged is only true after
-                                    // real movement, so the ghost never flashes on a
-                                    // plain click.
-                                    if dnd_enabled
-                                        && ui
-                                            .ctx()
-                                            .is_being_dragged(egui::Id::new(("sheet-drag", idx)))
-                                    {
-                                        egui::DragAndDrop::set_payload(ui.ctx(), idx);
-                                        Self::drag_ghost(
-                                            ui,
-                                            egui::Id::new(("sheet-drag", idx)),
-                                            |ui| {
-                                                render_card(ui);
-                                            },
-                                        );
-                                    }
-                                    // The card halves are the drop zones: top half
-                                    // inserts before, bottom half after. Highlight
-                                    // always marks exactly where the drop lands.
-                                    //
-                                    // Geometry-gated, not `dnd_hover_payload`-gated:
-                                    // the tooltip drag ghost covers the pointer, so
-                                    // egui hit-testing clears `contains_pointer`
-                                    // for the cards below it and those helpers never
-                                    // fire mid-drag. The pointer position plus this
-                                    // card's own rect is the same test without the
-                                    // occlusion problem.
-                                    if dnd_enabled {
-                                        let zone_at = |p: egui::Pos2| {
-                                            Self::drop_zone(
-                                                card_rect.top(),
-                                                card_rect.height(),
-                                                p.y,
-                                                false,
-                                            )
-                                        };
-                                        if let Some(p) = ui.ctx().pointer_interact_pos() {
-                                            if card_rect.contains(p) {
-                                                if let Some(dragged) =
-                                                    egui::DragAndDrop::payload::<usize>(ui.ctx())
-                                                {
-                                                    let after = zone_at(p) == DropZone::After;
-                                                    let moving =
-                                                        self.move_block(&display_visible, *dragged);
-                                                    if Self::reordered_visible(
-                                                        &visible,
-                                                        &moving,
-                                                        Some(idx),
-                                                        after,
-                                                    )
-                                                    .is_some()
-                                                    {
-                                                        mark = Some((card_rect, after));
-                                                    }
-                                                }
-                                                if ui.ctx().input(|i| i.pointer.any_released()) {
-                                                    if let Some(dragged) =
-                                                        egui::DragAndDrop::take_payload::<usize>(
-                                                            ui.ctx(),
-                                                        )
-                                                    {
-                                                        let after = zone_at(p) == DropZone::After;
-                                                        let moving =
-                                                            self.move_block(&display_visible, *dragged);
-                                                        if Self::reordered_visible(
-                                                            &visible,
-                                                            &moving,
-                                                            Some(idx),
-                                                            after,
-                                                        )
-                                                        .is_some()
-                                                        {
-                                                            drop_request =
-                                                                Some((*dragged, Some(idx), after));
+                                                        if favorite {
+                                                            meta = format!("{} {meta}", icon::STAR);
                                                         }
-                                                    }
+                                                        if material {
+                                                            meta.push_str(" · Material");
+                                                        }
+                                                        meta
+                                                    })
+                                                    .size(10.0)
+                                                    .color(if material {
+                                                        self.theme.accent()
+                                                    } else {
+                                                        self.theme.text_dim()
+                                                    }),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(age.clone())
+                                                                .size(10.0)
+                                                                .color(self.theme.text_faint()),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    })
+                                    .response
+                            };
+                            // One click-and-drag interaction for the whole card,
+                            // so egui applies its press-then-decide grace:
+                            // plain clicks select, real drags reorder.
+                            let card_resp = render_card(ui);
+                            let card_rect = card_resp.rect;
+                            if selected {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        card_rect.left_top() + egui::vec2(2.0, 10.0),
+                                        egui::vec2(3.0, (card_rect.height() - 20.0).max(8.0)),
+                                    ),
+                                    1.5,
+                                    self.theme.accent(),
+                                );
+                            }
+                            let resp = if dnd_enabled {
+                                ui.interact(
+                                    card_rect,
+                                    egui::Id::new(("sheet-drag", idx)),
+                                    egui::Sense::click_and_drag(),
+                                )
+                            } else {
+                                card_resp.interact(egui::Sense::click())
+                            };
+                            // Grace means is_being_dragged is only true after
+                            // real movement, so the ghost never flashes on a
+                            // plain click.
+                            if dnd_enabled
+                                && ui
+                                    .ctx()
+                                    .is_being_dragged(egui::Id::new(("sheet-drag", idx)))
+                            {
+                                egui::DragAndDrop::set_payload(ui.ctx(), idx);
+                                Self::drag_ghost(ui, egui::Id::new(("sheet-drag", idx)), |ui| {
+                                    render_card(ui);
+                                });
+                            }
+                            // The card halves are the drop zones: top half
+                            // inserts before, bottom half after. Highlight
+                            // always marks exactly where the drop lands.
+                            //
+                            // Geometry-gated, not `dnd_hover_payload`-gated:
+                            // the tooltip drag ghost covers the pointer, so
+                            // egui hit-testing clears `contains_pointer`
+                            // for the cards below it and those helpers never
+                            // fire mid-drag. The pointer position plus this
+                            // card's own rect is the same test without the
+                            // occlusion problem.
+                            if dnd_enabled {
+                                let zone_at = |p: egui::Pos2| {
+                                    Self::drop_zone(card_rect.top(), card_rect.height(), p.y, false)
+                                };
+                                if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                    if card_rect.contains(p) {
+                                        if let Some(dragged) =
+                                            egui::DragAndDrop::payload::<usize>(ui.ctx())
+                                        {
+                                            let after = zone_at(p) == DropZone::After;
+                                            let moving =
+                                                self.move_block(&display_visible, *dragged);
+                                            if Self::reordered_visible(
+                                                &visible,
+                                                &moving,
+                                                Some(idx),
+                                                after,
+                                            )
+                                            .is_some()
+                                            {
+                                                mark = Some((card_rect, after));
+                                            }
+                                        }
+                                        if ui.ctx().input(|i| i.pointer.any_released()) {
+                                            if let Some(dragged) =
+                                                egui::DragAndDrop::take_payload::<usize>(ui.ctx())
+                                            {
+                                                let after = zone_at(p) == DropZone::After;
+                                                let moving =
+                                                    self.move_block(&display_visible, *dragged);
+                                                if Self::reordered_visible(
+                                                    &visible,
+                                                    &moving,
+                                                    Some(idx),
+                                                    after,
+                                                )
+                                                .is_some()
+                                                {
+                                                    drop_request =
+                                                        Some((*dragged, Some(idx), after));
                                                 }
                                             }
                                         }
-                                    }
-                                    if resp.clicked() {
-                                        pick = Some(idx);
-                                        pick_extend = mods.shift;
-                                        pick_toggle = mods.command || mods.ctrl;
-                                    }
-                                    resp.context_menu(|ui| {
-                                        if !in_trash {
-                                            let is_material = self
-                                                .sheets
-                                                .get(idx)
-                                                .map(|s| s.material)
-                                                .unwrap_or(false);
-                                            if ui
-                                                .button(if is_material {
-                                                    "Mark as sheet"
-                                                } else {
-                                                    "Mark as material"
-                                                })
-                                                .clicked()
-                                            {
-                                                card_action =
-                                                    Some(CardAction::ToggleMaterial(idx));
-                                                ui.close_menu();
-                                            }
-                                            let is_favorite = self
-                                                .sheets
-                                                .get(idx)
-                                                .map(|s| s.favorite)
-                                                .unwrap_or(false);
-                                            if ui
-                                                .button(if is_favorite {
-                                                    "Remove from favorites"
-                                                } else {
-                                                    "Add to favorites"
-                                                })
-                                                .clicked()
-                                            {
-                                                card_action =
-                                                    Some(CardAction::ToggleFavorite(idx));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Move to Trash").clicked() {
-                                                card_action = Some(CardAction::Delete(idx));
-                                                ui.close_menu();
-                                            }
-                                        } else {
-                                            if ui.button("Restore").clicked() {
-                                                card_action = Some(CardAction::Restore(idx));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Delete forever").clicked() {
-                                                card_action = Some(CardAction::DeleteForever(idx));
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    });
-                                    if resp.hovered() {
-                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        hovered_now = Some(SheetHover::Card(idx));
                                     }
                                 }
-                                if let Some((rect, after)) = mark {
-                                    let y = if after { rect.bottom() } else { rect.top() };
-                                    ui.painter().line_segment(
-                                        [
-                                            egui::Pos2::new(rect.left() + 6.0, y),
-                                            egui::Pos2::new(rect.right() - 6.0, y),
-                                        ],
-                                        egui::Stroke::new(2.0_f32, self.theme.accent()),
-                                    );
+                            }
+                            if resp.clicked() {
+                                pick = Some(idx);
+                                pick_extend = mods.shift;
+                                pick_toggle = mods.command || mods.ctrl;
+                            }
+                            resp.context_menu(|ui| {
+                                if !in_trash {
+                                    let is_material =
+                                        self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
+                                    if ui
+                                        .button(if is_material {
+                                            "Mark as sheet"
+                                        } else {
+                                            "Mark as material"
+                                        })
+                                        .clicked()
+                                    {
+                                        card_action = Some(CardAction::ToggleMaterial(idx));
+                                        ui.close();
+                                    }
+                                    let is_favorite =
+                                        self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
+                                    if ui
+                                        .button(if is_favorite {
+                                            "Remove from favorites"
+                                        } else {
+                                            "Add to favorites"
+                                        })
+                                        .clicked()
+                                    {
+                                        card_action = Some(CardAction::ToggleFavorite(idx));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move to Trash").clicked() {
+                                        card_action = Some(CardAction::Delete(idx));
+                                        ui.close();
+                                    }
+                                } else {
+                                    if ui.button("Restore").clicked() {
+                                        card_action = Some(CardAction::Restore(idx));
+                                        ui.close();
+                                    }
+                                    if ui.button("Delete forever").clicked() {
+                                        card_action = Some(CardAction::DeleteForever(idx));
+                                        ui.close();
+                                    }
                                 }
                             });
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                hovered_now = Some(SheetHover::Card(idx));
+                            }
+                        }
+                        if let Some((rect, after)) = mark {
+                            let y = if after { rect.bottom() } else { rect.top() };
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(rect.left() + 6.0, y),
+                                    egui::Pos2::new(rect.right() - 6.0, y),
+                                ],
+                                egui::Stroke::new(2.0_f32, self.theme.accent()),
+                            );
+                        }
+                    });
                     // Commit this frame's hover target for next frame's paint.
                     self.sheets_hover = hovered_now;
                     Self::autoscroll_while_dragging(
                         ctx,
                         &scroll,
                         egui::DragAndDrop::has_payload_of_type::<usize>(ctx),
+                        &mut self.sheet_scroll_next,
                     );
                     if let Some((dragged, over, after)) = drop_request {
                         let moving = self.move_block(&display_visible, dragged);
                         if let Some(new_visible) =
                             Self::reordered_visible(&display_visible, &moving, over, after)
                         {
-                            self.apply_sheet_order(&display_visible, &new_visible, dragged, &moving);
+                            self.apply_sheet_order(
+                                &display_visible,
+                                &new_visible,
+                                dragged,
+                                &moving,
+                            );
                         }
                     }
                     if let Some(idx) = pick {
@@ -32354,11 +32322,11 @@ impl eframe::App for WritingApp {
                 },
             );
 
-        let _ = egui::SidePanel::right("dashboard")
+        let _ = egui::Panel::right("dashboard")
             .resizable(true)
-            .default_width(300.0)
-            .min_width(260.0)
-            .max_width(320.0)
+            .default_size(300.0)
+            .min_size(260.0)
+            .max_size(320.0)
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_sheets_header())
@@ -32369,17 +32337,17 @@ impl eframe::App for WritingApp {
                         bottom: 8,
                     }),
             )
-            .show_animated(ctx, dashboard_open && !self.zen_mode, |ui| {
+            .show_animated_inside(ui, dashboard_open && !self.zen_mode, |ui| {
                 self.show_dashboard_sidebar(ui);
             });
 
-        egui::TopBottomPanel::bottom("status")
+        egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
                     .fill(self.theme.bg_panel())
                     .inner_margin(egui::Margin::symmetric(12, 5)),
             )
-            .show_animated(ctx, !self.zen_mode && !self.present_window_open, |ui| {
+            .show_animated_inside(ui, !self.zen_mode && !self.present_window_open, |ui| {
                 // Count what is open, including material sheets; unlike goals
                 // and export, the status line is about the text in front of you.
                 let targets = self.editor_targets();
@@ -32445,7 +32413,7 @@ impl eframe::App for WritingApp {
                     .fill(self.theme.bg_app())
                     .inner_margin(0.0),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let frame = egui::Frame::new().fill(self.theme.bg_app()).inner_margin(
                     if self.present_window_open {
                         egui::Margin {
@@ -32586,8 +32554,9 @@ impl eframe::App for WritingApp {
         self.show_preview_window(ctx);
         self.show_present_windows(ctx);
         self.show_confirm_delete(ctx);
-        // Window-wide drop hint, painted above everything else.
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        // Window-wide drop hint, painted above everything else. The browser
+        // build cannot read a dropped file, so it shows no hint at all.
+        if !cfg!(target_arch = "wasm32") && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let theme = self.theme;
             egui::Area::new(egui::Id::new("drop overlay"))
                 .order(egui::Order::Foreground)
@@ -32613,6 +32582,13 @@ impl eframe::App for WritingApp {
 
 #[cfg(test)]
 mod tests {
+    /// Runs a frame and drops the texture deltas: epaint panics if a
+    /// `TexturesDelta` is dropped unapplied, and these tests draw no textures.
+    fn run_frame(ctx: &egui::Context, input: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
+        let mut output = ctx.run_ui(input, f);
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn omarchy_palette_maps_roles() {
         let text = "mode = \"dark\"\nbackground = \"#101010\"\nforeground = \"#e0e0e0\"\n\
@@ -33004,6 +32980,8 @@ mod tests {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -33444,8 +33422,8 @@ mod tests {
                 egui::vec2(800.0, 600.0),
             ));
             input.events = events;
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     show_ui(ui, &c, &d);
                 });
             });
@@ -33497,8 +33475,8 @@ mod tests {
         // built directly with the embedded defaults.
         let text = "- lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua\n1. lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod\n> lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod\n";
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let galley = WritingApp::markdown_layouter(
                     ui,
                     text,
@@ -33583,7 +33561,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         let now = SystemTime::now();
@@ -33625,11 +33606,11 @@ mod tests {
         // body starts near 544 pt (200 + 290 + its 54 pt inset). Before the
         // fix each of the 40 cards added 2 pt and it began past 646 pt.
         let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
-        let eb = editor.raw_bounds().expect("editor has bounds");
+        let eb = editor.rect();
         assert!(
-            eb.x0 <= 580.0,
+            eb.min.x <= 580.0,
             "the editor starts at x={} — the sheet list pushed it aside",
-            eb.x0
+            eb.min.x
         );
     }
 
@@ -33834,7 +33815,10 @@ mod tests {
             ui_scale: 1.25,
             scroll_speed: 1.75,
         });
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
         // A restart adopts the saved scale and applies it to the context.
@@ -33868,7 +33852,10 @@ mod tests {
             ui_scale: 1.0,
             scroll_speed: 1.75,
         });
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.state_mut().settings_open = true;
         harness.state_mut().settings_tab = SettingsTab::Appearance;
@@ -33889,7 +33876,7 @@ mod tests {
 
         let mut app = sample_app();
         let ctx = egui::Context::default();
-        let line_speed = ctx.options(|o| o.line_scroll_speed);
+        let line_speed = ctx.memory(|m| m.options.input_options.line_scroll_speed);
 
         // A wheel notch becomes sub-8 pt point deltas (egui skips its
         // smoothing for those) totalling the scaled distance.
@@ -33899,6 +33886,8 @@ mod tests {
                 unit: egui::MouseWheelUnit::Line,
                 delta: egui::vec2(0.0, -1.0),
                 modifiers: Default::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
             }],
             ..Default::default()
         };
@@ -33928,6 +33917,8 @@ mod tests {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(3.0, -4.0),
                 modifiers: Default::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
             }],
             ..Default::default()
         };
@@ -33946,6 +33937,8 @@ mod tests {
                 unit: egui::MouseWheelUnit::Line,
                 delta: egui::vec2(0.0, 1.0),
                 modifiers: egui::Modifiers::CTRL,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
             }],
             ..Default::default()
         };
@@ -33991,8 +33984,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let _ = ctx.run(raw, |ctx| {
-                app.last_viewport_size = ctx.screen_rect().size();
+            run_frame(&ctx, raw, |ui| {
+                let ctx = ui.ctx();
+                app.last_viewport_size = ctx.viewport_rect().size();
                 app.track_window_state(ctx);
             });
         };
@@ -34673,6 +34667,8 @@ mod tests {
             screenshot_requested: false,
             caret_blink_start: 0.0,
             caret_key: (usize::MAX, usize::MAX),
+            group_scroll_next: None,
+            sheet_scroll_next: None,
             tombstones: Vec::new(),
             sync_hashes: std::collections::HashMap::new(),
             last_sync_check: 0.0,
@@ -35722,7 +35718,7 @@ mod tests {
         let edit_id = app.editor_widget_id(0);
         let mut state = egui::TextEdit::load_state(&ctx, edit_id).unwrap_or_default();
         let mut cc = egui::text::CCursor::new(5);
-        cc.index = 5;
+        cc.index = 5.into();
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(cc)));
@@ -36617,12 +36613,12 @@ mod tests {
         let edit_id = app.editor_widget_id(0);
         let state = egui::TextEdit::load_state(&ctx, edit_id).expect("cursor stored");
         let range = state.cursor.char_range().expect("cursor set");
-        assert_eq!(range.primary.index, target);
+        assert_eq!(range.primary.index.0, target);
         // Oversized offsets clamp to the end instead of panicking.
         app.jump_to_offset(&ctx, 0, usize::MAX);
         let state = egui::TextEdit::load_state(&ctx, edit_id).expect("cursor stored");
         let range = state.cursor.char_range().expect("cursor set");
-        assert_eq!(range.primary.index, app.sheets[0].content.chars().count());
+        assert_eq!(range.primary.index.0, app.sheets[0].content.chars().count());
     }
 
     #[test]
@@ -36785,11 +36781,14 @@ mod tests {
             0.2126 * lin(c.r() as f32) + 0.7152 * lin(c.g() as f32) + 0.0722 * lin(c.b() as f32)
         }
         fn blended(bg: egui::Color32, fg: egui::Color32) -> egui::Color32 {
-            let a = fg.a() as f32 / 255.0;
+            // Composite with alpha applied exactly once: Color32 is premultiplied,
+            // so read the straight components before blending.
+            let [r, g, b, a] = fg.to_srgba_unmultiplied();
+            let a = a as f32 / 255.0;
             egui::Color32::from_rgb(
-                (fg.r() as f32 * a + bg.r() as f32 * (1.0 - a)).round() as u8,
-                (fg.g() as f32 * a + bg.g() as f32 * (1.0 - a)).round() as u8,
-                (fg.b() as f32 * a + bg.b() as f32 * (1.0 - a)).round() as u8,
+                (r as f32 * a + bg.r() as f32 * (1.0 - a)).round() as u8,
+                (g as f32 * a + bg.g() as f32 * (1.0 - a)).round() as u8,
+                (b as f32 * a + bg.b() as f32 * (1.0 - a)).round() as u8,
             )
         }
         let _storage = isolate_storage();
@@ -36919,12 +36918,14 @@ mod tests {
         };
         let bytes = std::fs::read(path).expect("test font reads");
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             WritingApp::insert_editor_font(ctx, bytes.clone(), 0);
             // Same frame as the insert: still unbound, still built-in.
             assert_eq!(app.editor_font(ctx, 16.0), egui::FontId::proportional(16.0));
         });
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             let fid = app.editor_font(ctx, 16.0);
             assert!(
                 matches!(fid.family, egui::FontFamily::Name(_)),
@@ -37254,16 +37255,17 @@ mod tests {
             // means the first frame is a placeholder by design.
             let mut rects = Vec::new();
             for _ in 0..200 {
-                let output = ctx.run(raw.clone(), |ctx| {
+                let mut output = ctx.run_ui(raw.clone(), |ui| {
+                    let frame_ctx = ui.ctx().clone();
                     egui::CentralPanel::default()
                         .frame(
                             egui::Frame::new()
                                 .fill(app.theme.bg_app())
                                 .inner_margin(egui::Margin::same(0)),
                         )
-                        .show(ctx, |ui| {
+                        .show(ui, |ui| {
                             ui.set_min_size(ui.available_size());
-                            app.render_audience_viewport(ctx, ui);
+                            app.render_audience_viewport(&frame_ctx, ui);
                         });
                 });
                 app.poll_present_images(&ctx);
@@ -37275,6 +37277,7 @@ mod tests {
                         }
                     }
                 }
+                output.textures_delta.clear();
                 // Break only once the upload has painted: the poll above
                 // lands after this frame's shapes were produced, so a
                 // just-drained queue still needs one more run to show.
@@ -37497,26 +37500,29 @@ mod tests {
             app: WritingApp,
             view: u8,
         }
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut PresentState| {
-                let ctx = ui.ctx().clone();
-                if state.view == 0 {
-                    state.app.render_audience_viewport(&ctx, ui);
-                } else if state.view == 1 {
-                    state.app.show_presenter_console(&ctx, ui);
-                } else {
-                    let slides = state.app.present_slides();
-                    let layouts = WritingApp::slide_layouts(&slides);
-                    state
-                        .app
-                        .presenter_filmstrip(&ctx, ui, &slides, &layouts, state.view == 2);
-                }
-                // Upload any finished background decodes so image pop-in
-                // does not leave a perpetual repaint request behind.
-                state.app.poll_present_images(&ctx);
-            },
-            PresentState { app, view: 0 },
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut PresentState| {
+                    let ctx = ui.ctx().clone();
+                    if state.view == 0 {
+                        state.app.render_audience_viewport(&ctx, ui);
+                    } else if state.view == 1 {
+                        state.app.show_presenter_console(&ctx, ui);
+                    } else {
+                        let slides = state.app.present_slides();
+                        let layouts = WritingApp::slide_layouts(&slides);
+                        state
+                            .app
+                            .presenter_filmstrip(&ctx, ui, &slides, &layouts, state.view == 2);
+                    }
+                    // Upload any finished background decodes so image pop-in
+                    // does not leave a perpetual repaint request behind.
+                    state.app.poll_present_images(&ctx);
+                },
+                PresentState { app, view: 0 },
+            );
         // Shell-first image loading repaints until background decodes land,
         // so step a fixed number of frames instead of waiting for settle.
         harness.run_steps(10);
@@ -37693,8 +37699,8 @@ mod tests {
         // NOTE: __run_test_* empties fonts (zero-width glyphs), so this
         // drives a real context with the embedded default fonts instead.
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let mut el = ExportTheme::builtin().body.clone();
                 el.align = ExportAlign::Center;
                 let spans = WritingApp::parse_spans("Hi");
@@ -37710,9 +37716,9 @@ mod tests {
                 );
                 assert_eq!(job.wrap.max_width, 400.0);
                 assert_eq!(job.halign, egui::Align::Center);
-                let galley = ui.fonts(|f| f.layout_job(job));
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
                 assert!(!galley.rows.is_empty());
-                let rect = galley.rows[0].rect;
+                let rect = galley.rows[0].rect();
                 assert!(
                     rect.min.x < 0.0 && rect.max.x > 0.0,
                     "centered row straddles x=0, got {rect:?}",
@@ -37752,18 +37758,22 @@ mod tests {
         assert_eq!(job.wrap.max_width, 200.0);
         assert_eq!(job.halign, egui::Align::Center);
         assert!(!job.justify);
-        assert_eq!(job.sections.len(), 7);
-        // The first section carries the CSS first-line indent.
+        // 0.37 merges adjacent runs with the same format, so the count is not
+        // the contract; the spans are. Check the styles by what they are.
+        assert!(!job.sections.is_empty());
         assert_eq!(job.sections[0].leading_space, 12.0);
         assert!(job.sections[1..].iter().all(|s| s.leading_space == 0.0));
-        assert_ne!(
-            job.sections[3].format.underline,
-            egui::Stroke::NONE,
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.underline != egui::Stroke::NONE),
             "html link section underlines"
         );
-        assert_eq!(
-            job.sections[5].format.font_id.family,
-            egui::FontFamily::Monospace,
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.font_id.family == egui::FontFamily::Monospace),
+            "code section is monospace"
         );
         assert_eq!(
             job.text, "Hello bold and link plus code.",
@@ -37780,14 +37790,16 @@ mod tests {
             ExportFormat::Pdf,
             &egui::FontFamily::Proportional,
         );
-        assert_eq!(job.sections[3].format.underline, egui::Stroke::NONE);
-        assert_eq!(
-            job.sections[3].format.font_id.family,
-            egui::FontFamily::Proportional,
-        );
-        assert_eq!(
-            job.sections[5].format.font_id.family,
-            egui::FontFamily::Proportional,
+        // Pdf flattens every run to one format, so 0.37 merges them into a
+        // single section (0.31 kept them apart).
+        assert!(job
+            .sections
+            .iter()
+            .all(|s| s.format.underline == egui::Stroke::NONE));
+        assert!(
+            job.sections
+                .iter()
+                .all(|s| s.format.font_id.family == egui::FontFamily::Proportional),
             "pdf inline code is not distinguished"
         );
         // Docx colors links without underlining and appends the URL, as the
@@ -37802,15 +37814,22 @@ mod tests {
             ExportFormat::Docx,
             &egui::FontFamily::Proportional,
         );
-        assert_eq!(job.sections[3].format.underline, egui::Stroke::NONE);
+        assert!(
+            job.sections
+                .iter()
+                .all(|s| s.format.underline == egui::Stroke::NONE),
+            "docx colours links instead of underlining them"
+        );
         assert!(
             job.text.contains("link (https://example.com)"),
             "docx appends the link target, got: {}",
             job.text
         );
-        assert_eq!(
-            job.sections[5].format.font_id.family,
-            egui::FontFamily::Monospace,
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.font_id.family == egui::FontFamily::Monospace),
+            "docx keeps code monospace"
         );
         // A blank block still occupies one row (sheet separators in Pdf).
         let job = WritingApp::preview_text_job(
@@ -37918,15 +37937,18 @@ mod tests {
         let slot = format!("Preview {family}");
         let named = egui::FontFamily::Name(slot.clone().into());
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             assert!(!WritingApp::preview_family_bound(ctx, &named));
             let (bytes, index) =
                 WritingApp::query_regular_face(&db, &family).expect("installed family resolves");
             WritingApp::merge_font_into_egui(ctx, &slot, bytes, index);
-            // Same pass as the insert: still unbound by design.
-            assert!(!WritingApp::preview_family_bound(ctx, &named));
+            // 0.37 applies a font insert within the pass, unlike 0.31 where it
+            // landed on the next one.
+            assert!(WritingApp::preview_family_bound(ctx, &named));
         });
-        let _ = ctx.run(Default::default(), |ctx| {
+        run_frame(&ctx, Default::default(), |ui| {
+            let ctx = ui.ctx();
             assert!(
                 WritingApp::preview_family_bound(ctx, &named),
                 "queued family binds on the following pass"
@@ -38350,28 +38372,33 @@ mod tests {
             row_clicked: bool,
         }
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut State| {
-                let resp = super::full_width_row(
-                    ui,
-                    egui::Id::new("test-row"),
-                    egui::Sense::click_and_drag(),
-                    24.0,
-                    false,
-                    None,
-                    |child| super::full_width_row_label(child, egui::RichText::new("Test Group")),
-                );
-                if resp.clicked() {
-                    state.row_clicked = true;
-                }
-            },
-            State::default(),
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let resp = super::full_width_row(
+                        ui,
+                        egui::Id::new("test-row"),
+                        egui::Sense::click_and_drag(),
+                        24.0,
+                        false,
+                        None,
+                        |child| {
+                            super::full_width_row_label(child, egui::RichText::new("Test Group"))
+                        },
+                    );
+                    if resp.clicked() {
+                        state.row_clicked = true;
+                    }
+                },
+                State::default(),
+            );
         harness.run();
         // NB: `click()` sends an accesskit action, which only real widgets
         // handle. `simulate_click()` synthesizes a genuine pointer
         // press/release at the label's center — over the row text.
-        harness.get_by_label("Test Group").simulate_click();
+        harness.get_by_label("Test Group").click();
         harness.run();
         assert!(
             harness.state().row_clicked,
@@ -38397,35 +38424,38 @@ mod tests {
             frame: usize,
         }
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut State| {
-                if state.text.is_empty() {
-                    state.text = "Hello world, drag across me please".to_string();
-                }
-                let resp = ui.add(
-                    egui::TextEdit::multiline(&mut state.text)
-                        .desired_width(f32::INFINITY)
-                        .frame(false)
-                        .clip_text(false),
-                );
-                state.edit_rect = Some(resp.rect);
-                let focused = ui.ctx().memory(|m| m.has_focus(resp.id));
-                let mut cur = None;
-                if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
-                    if let Some(r) = st.cursor.char_range() {
-                        cur = Some(r.primary.index);
-                        state.selected_len = r.primary.index.abs_diff(r.secondary.index);
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    if state.text.is_empty() {
+                        state.text = "Hello world, drag across me please".to_string();
                     }
-                }
-                state.frame += 1;
-                if state.trace.len() < 40 {
-                    state
-                        .trace
-                        .push((state.frame, focused, cur, state.selected_len));
-                }
-            },
-            State::default(),
-        );
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(&mut state.text)
+                            .desired_width(f32::INFINITY)
+                            .frame(egui::Frame::NONE)
+                            .clip_text(false),
+                    );
+                    state.edit_rect = Some(resp.rect);
+                    let focused = ui.ctx().memory(|m| m.has_focus(resp.id));
+                    let mut cur = None;
+                    if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                        if let Some(r) = st.cursor.char_range() {
+                            cur = Some(r.primary.index.0);
+                            state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
+                        }
+                    }
+                    state.frame += 1;
+                    if state.trace.len() < 40 {
+                        state
+                            .trace
+                            .push((state.frame, focused, cur, state.selected_len));
+                    }
+                },
+                State::default(),
+            );
         harness.set_size(egui::vec2(600.0, 200.0));
         harness.run();
         let rect = harness.state().edit_rect.expect("editor laid out");
@@ -38506,17 +38536,17 @@ mod tests {
             selected_len: usize,
         }
 
-        let mut harness = Harness::new_ui_state(
+        let mut harness = Harness::builder().with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
             |ui, state: &mut State| {
                 if state.text.is_empty() {
                     state.text = "# Welcome\n\nThis is a pure Rust workspace for writing.\n\n## What you can do\n\n- Browse groups and sheets\n".to_string();
                 }
                 let theme = ResolvedTheme::default();
                 let editor = egui::FontId::proportional(17.0);
-                let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                     WritingApp::markdown_layouter(
                         ui,
-                        text,
+                        text.as_str(),
                         wrap_width,
                         17.0,
                         theme,
@@ -38529,7 +38559,7 @@ mod tests {
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut state.text)
                         .font(egui::FontId::proportional(17.0))
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .clip_text(false)
                         .desired_width(f32::INFINITY)
                         .min_size(avail)
@@ -38539,7 +38569,7 @@ mod tests {
                 state.edit_rect = Some(resp.rect);
                 if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
                     if let Some(r) = st.cursor.char_range() {
-                        state.selected_len = r.primary.index.abs_diff(r.secondary.index);
+                        state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
                     }
                 }
             },
@@ -38596,17 +38626,17 @@ mod tests {
             selected_len: usize,
         }
 
-        let mut harness = Harness::new_ui_state(
+        let mut harness = Harness::builder().with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
             |ui, state: &mut State| {
                 if state.text.is_empty() {
                     state.text = "# Welcome\n\nThis is a pure Rust workspace.\n\n## What you can do\n\n- Browse groups\n".to_string();
                 }
                 let theme = ResolvedTheme::default();
                 let editor = egui::FontId::proportional(17.0);
-                let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                     WritingApp::markdown_layouter(
                         ui,
-                        text,
+                        text.as_str(),
                         wrap_width,
                         17.0,
                         theme,
@@ -38618,7 +38648,7 @@ mod tests {
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut state.text)
                         .font(egui::FontId::proportional(17.0))
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .clip_text(false)
                         .desired_width(f32::INFINITY)
                         .layouter(&mut layouter)
@@ -38627,7 +38657,7 @@ mod tests {
                 state.edit_rect = Some(resp.rect);
                 if let Some(st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
                     if let Some(r) = st.cursor.char_range() {
-                        state.selected_len = r.primary.index.abs_diff(r.secondary.index);
+                        state.selected_len = r.primary.index.0.abs_diff(r.secondary.index.0);
                     }
                 }
             },
@@ -38716,35 +38746,38 @@ mod tests {
             was_dragged: bool,
         }
 
-        let mut harness = Harness::new_ui_state(
-            |ui, state: &mut State| {
-                let resp = super::full_width_row(
-                    ui,
-                    egui::Id::new("drag-row"),
-                    egui::Sense::click_and_drag(),
-                    24.0,
-                    false,
-                    None,
-                    |child| {
-                        super::full_width_row_label(child, egui::RichText::new("Drag me"));
-                    },
-                );
-                state.row_rect = Some(resp.rect);
-                let drag_id = egui::Id::new("drag-row");
-                if ui.ctx().is_being_dragged(drag_id) {
-                    state.was_dragged = true;
-                    egui::DragAndDrop::set_payload(ui.ctx(), 7usize);
-                    WritingApp::drag_ghost(ui, drag_id, |ui| {
-                        ui.label("ghost");
-                    });
-                }
-                if resp.dnd_release_payload::<usize>().is_some() {
-                    // Drop landed: exercised for panics, nothing to assert.
-                }
-                let _ = resp.dnd_hover_payload::<usize>();
-            },
-            State::default(),
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let resp = super::full_width_row(
+                        ui,
+                        egui::Id::new("drag-row"),
+                        egui::Sense::click_and_drag(),
+                        24.0,
+                        false,
+                        None,
+                        |child| {
+                            super::full_width_row_label(child, egui::RichText::new("Drag me"));
+                        },
+                    );
+                    state.row_rect = Some(resp.rect);
+                    let drag_id = egui::Id::new("drag-row");
+                    if ui.ctx().is_being_dragged(drag_id) {
+                        state.was_dragged = true;
+                        egui::DragAndDrop::set_payload(ui.ctx(), 7usize);
+                        WritingApp::drag_ghost(ui, drag_id, |ui| {
+                            ui.label("ghost");
+                        });
+                    }
+                    if resp.dnd_release_payload::<usize>().is_some() {
+                        // Drop landed: exercised for panics, nothing to assert.
+                    }
+                    let _ = resp.dnd_hover_payload::<usize>();
+                },
+                State::default(),
+            );
         harness.set_size(egui::vec2(600.0, 200.0));
         harness.run();
         let rect = harness.state().row_rect.expect("row laid out");
@@ -38997,13 +39030,16 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
         harness.state_mut().open_theme_editor(None);
         harness.run();
         wait_for_label(&mut harness, "Save theme");
-        harness.get_by_label("Save theme").simulate_click();
+        harness.get_by_label("Save theme").click();
         harness.run();
         harness.run();
         assert_eq!(harness.state().custom_themes.len(), 1);
@@ -39016,7 +39052,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         // Appearance is the default settings tab: the theme grid renders
         // on open.
@@ -39062,7 +39101,7 @@ mod tests {
         // Clicking a grid entry switches and persists the theme.
         harness.state_mut().app_theme = AppTheme::Dark;
         harness.run();
-        harness.get_by_label("Dracula").simulate_click();
+        harness.get_by_label("Dracula").click();
         harness.run();
         harness.run();
         assert!(harness.state().app_theme == AppTheme::Dracula);
@@ -39076,24 +39115,27 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         // First sheet card title in the default library.
         wait_for_label(&mut harness, "Welcome");
         let node = harness.get_by_label("Welcome");
-        let bounds = node.raw_bounds().expect("title label has bounds");
+        let bounds = node.rect();
         let start = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
         // Drop on the last card.
         wait_for_label(&mut harness, "Export Style Guide");
         let last = harness.get_by_label("Export Style Guide");
-        let lb = last.raw_bounds().expect("last title has bounds");
+        let lb = last.rect();
         let end = egui::pos2(
-            ((lb.x0 + lb.x1) / 2.0) as f32,
-            ((lb.y0 + lb.y1) / 2.0) as f32,
+            ((lb.min.x + lb.max.x) / 2.0) as f32,
+            ((lb.min.y + lb.max.y) / 2.0) as f32,
         );
 
         let before: Vec<String> = harness
@@ -39164,7 +39206,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         // Drag "Notes" onto the bottom half of "Drafts" (after it).
         // Row labels are "<folder-icon>  <name>"; the exact string is
@@ -39172,18 +39217,18 @@ mod tests {
         let notes_label = format!("{}  {}", icon::FOLDER, "Notes");
         wait_for_label(&mut harness, &notes_label);
         let node = harness.get_by_label(&notes_label);
-        let bounds = node.raw_bounds().expect("group label has bounds");
+        let bounds = node.rect();
         let start = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
         let drafts_label = format!("{}  {}", icon::FOLDER, "Drafts");
         wait_for_label(&mut harness, &drafts_label);
         let target = harness.get_by_label(&drafts_label);
-        let tb = target.raw_bounds().expect("target label has bounds");
+        let tb = target.rect();
         let end = egui::pos2(
-            ((tb.x0 + tb.x1) / 2.0) as f32,
-            ((tb.y0 + tb.y1) / 2.0) as f32 + 8.0,
+            ((tb.min.x + tb.max.x) / 2.0) as f32,
+            ((tb.min.y + tb.max.y) / 2.0) as f32 + 8.0,
         );
 
         let before: Vec<(String, Option<usize>)> = harness
@@ -39441,8 +39486,8 @@ mod tests {
             let mut checked = 0;
             for (a, b) in full.job.sections.iter().zip(dimmed.job.sections.iter()) {
                 assert_eq!(a.byte_range, b.byte_range);
-                let s = to_char(a.byte_range.start);
-                let e = to_char(a.byte_range.end);
+                let s = to_char(a.byte_range.start.0);
+                let e = to_char(a.byte_range.end.0);
                 // Mirror of the implementation's overlap rule.
                 if s < 12 && 0 < e {
                     // Inside the active range (or the trailing newline):
@@ -39845,7 +39890,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
 
@@ -39970,7 +40018,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
 
@@ -39988,7 +40039,7 @@ mod tests {
         harness.run();
 
         // Replace applies to the first match and moves on.
-        harness.get_by_label("Replace").simulate_click();
+        harness.get_by_label("Replace").click();
         harness.run();
         harness.run();
         let content = harness.state().sheets[sel].content.clone();
@@ -40094,22 +40145,117 @@ mod tests {
     /// Right-click a group row, pick Rename, type a name, press Enter:
     /// the group is renamed in place.
     #[test]
+    fn sidebar_swipe_toggles_once_despite_momentum() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        let mut now = 10.0;
+
+        // A deliberate sideways swipe: three frames of the same direction.
+        let mut toggles = 0;
+        for _ in 0..3 {
+            toggles += app.swipe_step(-40.0, 1.0, now).abs();
+            now += 0.016;
+        }
+        assert_eq!(toggles, 1, "one swipe toggles once");
+
+        // The fingers lift, momentum keeps pushing the same way for a while.
+        for _ in 0..40 {
+            assert_eq!(
+                app.swipe_step(-35.0, 0.0, now),
+                0,
+                "momentum after the swipe toggled again"
+            );
+            now += 0.016;
+        }
+
+        // Let it settle, then a vertical scroll must not toggle anything.
+        now += 2.0;
+        app.swipe_step(0.0, 0.0, now);
+        for _ in 0..8 {
+            assert_eq!(
+                app.swipe_step(0.0, -40.0, now),
+                0,
+                "vertical scrolling toggled the sidebar"
+            );
+            now += 0.016;
+        }
+    }
+
+    #[test]
+    fn group_icon_submenu_pick_applies_and_closes() {
+        use egui_kittest::kittest::Queryable as _;
+        use egui_kittest::Harness;
+
+        let _storage = isolate_storage();
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
+        harness.set_size(egui::vec2(1100.0, 720.0));
+
+        let label = format!("{}  {}", icon::FOLDER, "Notes");
+        wait_for_label(&mut harness, &label);
+        let bounds = harness.get_by_label(&label).rect();
+        let at = egui::pos2(
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
+        );
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        harness.step();
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.step();
+        }
+        harness.run();
+        wait_for_label(&mut harness, "Icon");
+        harness.get_by_label("Icon").click();
+        harness.run();
+        // Pick a non-default icon; the submenu closes as the pick lands.
+        let (key, glyph, name) = super::GROUP_ICONS[2];
+        let entry = format!("{glyph}  {name}");
+        wait_for_label(&mut harness, &entry);
+        harness.get_by_label(&entry).click();
+        harness.run();
+
+        assert_eq!(
+            harness.state().group_style(0).icon.as_deref(),
+            Some(key),
+            "the pick applies to the group"
+        );
+        assert!(
+            harness.query_by_label("Icon").is_none(),
+            "the menu is closed after the pick"
+        );
+    }
+
+    #[test]
     fn group_rename_menu_to_header_editor() {
         use egui_kittest::kittest::Queryable as _;
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
 
         // Group row label carries the folder icon prefix.
         let label = format!("{}  {}", icon::FOLDER, "Notes");
         wait_for_label(&mut harness, &label);
         let node = harness.get_by_label(&label);
-        let bounds = node.raw_bounds().expect("group row has bounds");
+        let bounds = node.rect();
         let at = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ((bounds.min.x + bounds.max.x) / 2.0) as f32,
+            ((bounds.min.y + bounds.max.y) / 2.0) as f32,
         );
         // Secondary press + release opens the row context menu.
         harness
@@ -40128,7 +40274,7 @@ mod tests {
         }
         harness.run();
         wait_for_label(&mut harness, "Rename group");
-        harness.get_by_label("Rename group").simulate_click();
+        harness.get_by_label("Rename group").click();
         harness.run();
         // Sheets header now edits the name; the draft is pre-selected so
         // typing replaces it, and Enter commits.
@@ -40158,7 +40304,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
 
@@ -40846,7 +40995,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         wait_for_label(&mut harness, "Welcome");
         harness.state_mut().history_open = true;
@@ -41214,7 +41366,10 @@ mod tests {
         use egui_kittest::Harness;
 
         let _storage = isolate_storage();
-        let mut harness = Harness::new_eframe(|cc| WritingApp::new(cc, None));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_eframe(|cc| WritingApp::new(cc, None));
         harness.set_size(egui::vec2(1100.0, 720.0));
         harness.run();
         let (id, title) = {
