@@ -1888,6 +1888,24 @@ fn format_created_date(at: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// RFC 3339 in UTC from a system clock, for EPUB's `dcterms:modified`.
+/// Uses the same civil-date conversion as `format_created_date`, so it works
+/// on wasm where `std::time::now` panics.
+fn format_utc_timestamp(at: SystemTime) -> String {
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
 fn default_style_name() -> String {
     "Built-in".to_string()
 }
@@ -19268,7 +19286,7 @@ blockquote {
                 creators: Vec::new(),
                 subjects: Vec::new(),
                 description: None,
-                modified: jiff::Timestamp::now().to_string(),
+                modified: format_utc_timestamp(SystemTime::now()),
                 generator: Some("Ariadne".to_string()),
             },
             layout: craft_epub::Layout::Reflowable,
