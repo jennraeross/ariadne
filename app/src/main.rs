@@ -1443,6 +1443,8 @@ enum ExportFormat {
     Html,
     Docx,
     Epub,
+    Odt,
+    Latex,
 }
 
 impl Default for ExportFormat {
@@ -1552,9 +1554,9 @@ enum PreviewItem {
 }
 
 impl ExportFormat {
-    fn all() -> [ExportFormat; 6] {
+    fn all() -> [ExportFormat; 8] {
         use ExportFormat::*;
-        [Md, Html, Rtf, Pdf, Docx, Epub]
+        [Md, Html, Rtf, Pdf, Docx, Odt, Epub, Latex]
     }
 
     fn label(self) -> &'static str {
@@ -1565,6 +1567,8 @@ impl ExportFormat {
             ExportFormat::Html => "Web page (.html)",
             ExportFormat::Docx => "Word (.docx)",
             ExportFormat::Epub => "ePub (.epub)",
+            ExportFormat::Odt => "OpenDocument (.odt)",
+            ExportFormat::Latex => "LaTeX (.tex)",
         }
     }
 
@@ -1576,6 +1580,8 @@ impl ExportFormat {
             ExportFormat::Html => "html",
             ExportFormat::Docx => "docx",
             ExportFormat::Epub => "epub",
+            ExportFormat::Odt => "odt",
+            ExportFormat::Latex => "tex",
         }
     }
 
@@ -1588,6 +1594,8 @@ impl ExportFormat {
             ExportFormat::Html => "HTML",
             ExportFormat::Rtf => "RTF",
             ExportFormat::Md => "Markdown",
+            ExportFormat::Odt => "ODT",
+            ExportFormat::Latex => "LaTeX",
         }
     }
 
@@ -1600,13 +1608,15 @@ impl ExportFormat {
             ExportFormat::Html => icon::FILE_HTML,
             ExportFormat::Docx => icon::FILE_DOC,
             ExportFormat::Epub => icon::BOOK_OPEN,
+            ExportFormat::Odt => icon::FILE_TEXT,
+            ExportFormat::Latex => icon::FILE_TEXT,
         }
     }
 
     /// Grid order from the design mock: PDF/DOCX, Epub/HTML, RTF/Markdown.
-    fn grid_order() -> [ExportFormat; 6] {
+    fn grid_order() -> [ExportFormat; 8] {
         use ExportFormat::*;
-        [Pdf, Docx, Epub, Html, Rtf, Md]
+        [Pdf, Docx, Epub, Html, Rtf, Odt, Latex, Md]
     }
 }
 
@@ -19155,6 +19165,13 @@ blockquote {
                 )
             })
         };
+        // Headings carry their outline level: flow-based writers (ODT, RTF,
+        // LaTeX) recognise a heading by the style's level, not its name.
+        let outline_level = |id: &str| {
+            id.strip_prefix("Heading")
+                .and_then(|n| n.parse::<u8>().ok())
+                .map(|n| n.saturating_sub(1))
+        };
         let style = |id: &str, name: &str, el: &ElStyle, next: &str| Style {
             id: id.to_string(),
             name: name.to_string(),
@@ -19163,6 +19180,7 @@ blockquote {
             next: Some(next.to_string()),
             linked: None,
             para: ParaProps {
+                outline_level: outline_level(id),
                 align: Some(match el.align {
                     ExportAlign::Left => Align::Left,
                     ExportAlign::Center => Align::Center,
@@ -19658,6 +19676,20 @@ blockquote {
         let theme = ExportTheme::from_css(&self.export_css);
         let doc = self.craft_document(idxs, &theme);
         craft_docx::write(&doc).unwrap_or_default()
+    }
+
+    /// ODT bytes through craft-odf, from the same document model as DOCX.
+    fn export_odt_bytes(&self, idxs: &[usize]) -> Vec<u8> {
+        let theme = ExportTheme::from_css(&self.export_css);
+        let doc = self.craft_document(idxs, &theme);
+        craft_odf::text::export(&doc).unwrap_or_default()
+    }
+
+    /// A standalone LaTeX article from the same model: sections, tables,
+    /// equations and links.
+    fn export_latex(&self, idxs: &[usize]) -> String {
+        let theme = ExportTheme::from_css(&self.export_css);
+        craft_latex::export(&self.craft_document(idxs, &theme))
     }
 
     fn export_epub_bytes(&self, idxs: &[usize]) -> Vec<u8> {
@@ -20168,7 +20200,7 @@ blockquote {
         let heavy = !cfg!(target_arch = "wasm32")
             && matches!(
                 fmt,
-                ExportFormat::Pdf | ExportFormat::Docx | ExportFormat::Epub
+                ExportFormat::Pdf | ExportFormat::Docx | ExportFormat::Epub | ExportFormat::Odt
             );
         if !heavy {
             let (bytes, warnings) = self.export_bytes_for(fmt, &targets);
@@ -20208,6 +20240,7 @@ blockquote {
                     ExportFormat::Pdf => app.export_pdf_bytes(&idxs),
                     ExportFormat::Docx => (app.export_docx_bytes(&idxs), Vec::new()),
                     ExportFormat::Epub => (app.export_epub_bytes(&idxs), Vec::new()),
+                    ExportFormat::Odt => (app.export_odt_bytes(&idxs), Vec::new()),
                     _ => (Vec::new(), Vec::new()),
                 };
                 worker_warnings.extend(warnings);
@@ -20279,6 +20312,8 @@ blockquote {
             }
             ExportFormat::Docx => self.export_docx_bytes(targets),
             ExportFormat::Epub => self.export_epub_bytes(targets),
+            ExportFormat::Odt => self.export_odt_bytes(targets),
+            ExportFormat::Latex => self.export_latex(targets).into_bytes(),
         };
         (bytes, warnings)
     }
@@ -20692,6 +20727,8 @@ blockquote {
                 ExportFormat::Pdf => ("PDF", "pdf"),
                 ExportFormat::Docx => ("Word", "docx"),
                 ExportFormat::Epub => ("ePub", "epub"),
+                ExportFormat::Odt => ("OpenDocument", "odt"),
+                ExportFormat::Latex => ("LaTeX", "tex"),
             };
             self.dialogs.ask(
                 craft_dialogs::FileDialog::save()
@@ -25574,6 +25611,8 @@ blockquote {
                 ExportFormat::Html => "Web page",
                 ExportFormat::Rtf => "Rich text",
                 ExportFormat::Md => "Source",
+                ExportFormat::Odt => "LibreOffice",
+                ExportFormat::Latex => "Typesetting",
             },
             FontId::proportional(9.5),
             self.theme.text_faint(),
@@ -25815,20 +25854,9 @@ blockquote {
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
                                     Self::dashboard_section(ui, self.theme, "FORMAT");
-                                    for row in [
-                                        [
-                                            ExportFormat::Pdf,
-                                            ExportFormat::Docx,
-                                            ExportFormat::Epub,
-                                        ],
-                                        [
-                                            ExportFormat::Html,
-                                            ExportFormat::Rtf,
-                                            ExportFormat::Md,
-                                        ],
-                                    ] {
+                                    for row in ExportFormat::grid_order().chunks(3) {
                                         ui.horizontal(|ui| {
-                                            for fmt in row {
+                                            for &fmt in row {
                                                 if self.export_format_card(
                                                     ui,
                                                     fmt,
@@ -26262,12 +26290,16 @@ blockquote {
             ScrollArea::vertical().show(ui, |ui| {
                 self.show_rendered_preview(ctx, ui, fmt, &docs, &css);
             });
-        } else if matches!(fmt, ExportFormat::Md | ExportFormat::Rtf) {
+        } else if matches!(
+            fmt,
+            ExportFormat::Md | ExportFormat::Rtf | ExportFormat::Latex
+        ) {
             // Plain text is cheap to rebuild; refresh it on content change.
             let tkey = Self::preview_cache_key(fmt, &css, &docs, 0.0);
             if self.preview_cache.text_key != Some(tkey) {
                 let text = match fmt {
                     ExportFormat::Md => self.export_markdown(&targets),
+                    ExportFormat::Latex => self.export_latex(&targets),
                     _ => self.export_rtf(&targets),
                 };
                 self.preview_cache.text = Some(text);
@@ -26288,7 +26320,10 @@ blockquote {
             // only the one-line summary refreshes with the content.
             let tkey = Self::preview_cache_key(fmt, &css, &docs, 0.0);
             if self.preview_cache.text_key != Some(tkey) {
-                let bytes = self.export_epub_bytes(&targets);
+                let bytes = match fmt {
+                    ExportFormat::Epub => self.export_epub_bytes(&targets),
+                    _ => self.export_bytes_for(fmt, &targets).0,
+                };
                 self.preview_cache.summary = Some(Self::export_summary(fmt, &bytes));
                 self.preview_cache.text_key = Some(tkey);
             }
@@ -26309,7 +26344,7 @@ blockquote {
             }
             if matches!(
                 fmt,
-                ExportFormat::Md | ExportFormat::Html | ExportFormat::Rtf
+                ExportFormat::Md | ExportFormat::Html | ExportFormat::Rtf | ExportFormat::Latex
             ) && ui.button("Copy").clicked()
             {
                 let targets = self.export_targets();
@@ -39345,6 +39380,61 @@ mod tests {
         assert_eq!(app.selected_sheets, vec![0]);
         assert_eq!(app.selected_sheet, 0);
         assert_eq!(app.selection, SidebarSelection::Sheet(0));
+    }
+
+    /// ODT is a real OpenDocument package: the mimetype every reader looks
+    /// for first, heading paragraphs, and tables.
+    #[test]
+    fn odt_export_is_a_package_with_headings_and_tables() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content =
+            "# Book\n\n## Part\n\n| Name | Qty |\n| --- | ---: |\n| A | 2 |\n".to_string();
+        let odt = app.export_odt_bytes(&[0]);
+        assert_eq!(&odt[0..2], b"PK");
+        let entries = parse_zip_deflate(&odt).expect("valid odt");
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"mimetype"), "mimetype first or present");
+        assert!(names.contains(&"content.xml"), "document body");
+        let part = |name: &str| {
+            entries
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            part("mimetype").trim(),
+            "application/vnd.oasis.opendocument.text"
+        );
+        let content = part("content.xml");
+        assert!(content.contains("<text:h"), "the heading is a heading");
+        assert!(content.contains("Part"), "heading text");
+        assert!(content.contains("<table:table"), "the table is a table");
+        assert!(content.contains("Name") && content.contains("Qty"));
+    }
+
+    /// LaTeX from the same document model: an article with the title,
+    /// sectioning, a table, links and the equation.
+    #[test]
+    fn latex_export_has_sections_tables_and_links() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.sheets[0].content = "# Book\n\n## Part\n\nA **bold** paragraph with [link](https://example.com).\n\n| Name | Qty |\n| --- | ---: |\n| A | 2 |\n\n$$E = mc^2$$\n".to_string();
+        let tex = app.export_latex(&[0]);
+        assert!(tex.contains("\\documentclass{article}"), "an article");
+        assert!(tex.contains("\\title{Book}"), "the sheet title");
+        assert!(
+            tex.contains("\\subsection*{Part}"),
+            "heading 2 is a subsection: {tex}"
+        );
+        assert!(tex.contains("\\textbf{bold}"), "bold text");
+        assert!(
+            tex.contains("\\href{https://example.com}"),
+            "the link is a hyperlink"
+        );
+        assert!(tex.contains("\\begin{tabular}"), "the table");
+        assert!(tex.contains("\\["), "the equation");
     }
 
     #[test]

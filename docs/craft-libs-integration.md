@@ -25,10 +25,10 @@ Everything below is egui-free.
 | 2 | **DOCX export that Word understands** — real Heading styles, numbered lists, clickable links, OMML equations, document properties | `craft-docx`, `craft-flow`, `craft-wordmodel`, `craft-math` | done (2026-12-02) |
 | 3 | **EPUB 3 export** — nav document, metadata, cover, per-chapter XHTML | `craft-epub` | done (2026-12-02) |
 | 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | done (2026-12-02) |
-| 5 | **Real RTF tables** instead of space-aligned columns | `craft-rtf[doc]` | todo |
+| 5 | **Real RTF tables** instead of space-aligned columns | `craft-rtf[doc]` | todo (writer ignores paragraph spacing and `Document.styles`; see below) |
 | 6 | **Present → PPTX** — masters, layouts, notes rather than hand-built slides | `craft-pptx` | todo |
 | 7 | **Dialogs that don't freeze the window** on slow mounts | `craft-dialogs` (no `ui`) | done (2026-12-01) |
-| 8 | **ODT export** for LibreOffice users | `craft-odf[text]` | todo |
+| 8 | **ODT export** for LibreOffice users | `craft-odf[text]` | done (2026-12-02) |
 | 9 | **Full installed-font list** — Font Manager, Adobe Fonts, per-user Windows fonts | `craft-font-catalog` | done (2026-12-01) |
 | 10 | **Settings backup, recovery, migrations** | `craft-settings` | todo |
 
@@ -229,3 +229,9 @@ resetting, and settings survive upgrades through migrations.
   installed Hunspell dictionary; a note says when one is missing). Proofing
   dictionaries can live beside the library in `dictionaries/`. PDF
   hyphenation uses the same language when craft-text has its patterns.
+- 2026-12-02: ODT and LaTeX export from the same word-model document as
+  DOCX (headings now carry their outline level so flow-based writers see
+  them). LaTeX is an `article` with sections, tables, links and equations.
+  The RTF switch waits: craft-rtf writes a fixed stylesheet and ignores
+  paragraph spacing/indents, so first-line indents and per-style sizes
+  would be lost; the hand-built RTF writer stays until that lands upstream.
