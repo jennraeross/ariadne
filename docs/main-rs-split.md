@@ -264,3 +264,7 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 2c | `src/theme/{mod,desktop}.rs` | 911 | fmt, clippy, 315 tests |
 | 2d | `src/state/window.rs` | 64 | fmt, clippy, 315 tests |
 | 2e | `src/state/workers.rs` | 310 | fmt, clippy, 315 tests |
+| 2f | `src/editor/{blocks,math,tables}.rs` | 810 | fmt, clippy, 315 tests |
+| 2g | `src/editor/layouter.rs` | 605 | fmt, clippy, 315 tests |
+| 2h | `src/editor/content.rs` | 457 | fmt, clippy, 315 tests |
+| 2i | `src/fonts.rs` | 413 | fmt, clippy, 315 tests |
