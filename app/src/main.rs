@@ -26060,8 +26060,14 @@ blockquote {
     }
 
     /// One format card in the export grid.
-    fn export_format_card(&self, ui: &mut egui::Ui, fmt: ExportFormat, selected: bool) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(168.0, 76.0), egui::Sense::click());
+    fn export_format_card(
+        &self,
+        ui: &mut egui::Ui,
+        fmt: ExportFormat,
+        selected: bool,
+        width: f32,
+    ) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 76.0), egui::Sense::click());
         let fill = if selected {
             self.theme.accent_soft()
         } else if resp.hovered() {
@@ -26191,11 +26197,11 @@ blockquote {
             })
             .unwrap_or_default();
         let screen = ctx.viewport_rect();
-        // Below 980 the style rail becomes a dropdown; below 860 the
-        // preview goes and the grid is centred. The popover itself keeps
-        // clear of the window edges.
-        let narrow = screen.width() < 980.0;
-        let tight = screen.width() < 860.0;
+        // The rail stays as long as it fits (down to 640, a wasm case);
+        // the preview goes first, below 860. The popover keeps clear of the
+        // window edges.
+        let dropdown = screen.width() < 640.0;
+        let no_preview = screen.width() < 860.0;
         let size = Vec2::new(
             (screen.width() - 40.0).clamp(660.0, 760.0),
             (screen.height() - 40.0).clamp(380.0, 640.0),
@@ -26241,20 +26247,17 @@ blockquote {
                         ui.separator();
                         ui.add_space(12.0);
                         let body_h = (size.y - 250.0).max(290.0);
-                        if narrow {
-                            let block_w = 528.0;
+                        if dropdown {
+                            let block_w = 396.0;
                             let body_max = (size.y - 170.0).max(160.0);
                             ScrollArea::vertical()
                                 .max_height(body_max)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        if tight {
-                                            ui.add_space(
-                                                ((ui.available_width() - block_w) * 0.5)
-                                                    .max(0.0),
-                                            );
-                                        }
+                                        ui.add_space(
+                                            ((ui.available_width() - block_w) * 0.5).max(0.0),
+                                        );
                                         ui.vertical(|ui| {
                                             ui.set_width(block_w);
                                             Self::dashboard_section(
@@ -26322,10 +26325,11 @@ blockquote {
                                                             ui,
                                                             fmt,
                                                             self.export_format == fmt,
+                                                            128.0,
                                                         ) {
                                                             apply_format = Some(fmt);
                                                         }
-                                                        ui.add_space(12.0);
+                                                        ui.add_space(6.0);
                                                     }
                                                 });
                                                 ui.add_space(8.0);
@@ -26339,7 +26343,7 @@ blockquote {
                                                     .size(10.5),
                                                 );
                                             });
-                                            if !tight {
+                                            if !no_preview {
                                                 ui.add_space(10.0);
                                                 Self::dashboard_section(
                                                     ui,
@@ -26422,9 +26426,13 @@ blockquote {
                                     });
                                 });
                         } else {
+                        // Content 624 wide at the 660 popover: rail 168 +
+                        // 14 + 3x128 + 2x6 = 598, centred in the slack.
+                        let block_w = 598.0;
                         ui.horizontal(|ui| {
+                            ui.add_space(((ui.available_width() - block_w) * 0.5).max(0.0));
                             ui.allocate_ui_with_layout(
-                                Vec2::new(214.0, body_h),
+                                Vec2::new(168.0, body_h),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
                                     Self::dashboard_section(ui, self.theme, "STYLE");
@@ -26549,7 +26557,7 @@ blockquote {
                                     });
                                 },
                             );
-                            ui.add_space(24.0);
+                            ui.add_space(14.0);
                             ui.allocate_ui_with_layout(
                                 Vec2::new(ui.available_width(), body_h),
                                 egui::Layout::top_down(egui::Align::Min),
@@ -26562,10 +26570,11 @@ blockquote {
                                                     ui,
                                                     fmt,
                                                     self.export_format == fmt,
+                                                    128.0,
                                                 ) {
                                                     apply_format = Some(fmt);
                                                 }
-                                                ui.add_space(12.0);
+                                                ui.add_space(6.0);
                                             }
                                         });
                                         ui.add_space(10.0);
@@ -26693,7 +26702,9 @@ blockquote {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(if narrow {
+                                        RichText::new(if dropdown
+                                            || screen.width() < 760.0
+                                        {
                                             format!("{}  Share", icon::ARCHIVE)
                                         } else {
                                             format!(
@@ -26729,7 +26740,7 @@ blockquote {
                                     {
                                         do_save = true;
                                     }
-                                    if !tight {
+                                    if !no_preview {
                                         ui.add_space(6.0);
                                         if ui
                                             .add_enabled(
