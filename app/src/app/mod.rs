@@ -3,4 +3,6 @@
 
 pub(crate) mod archive;
 pub(crate) mod export_ui;
+pub(crate) mod images;
+pub(crate) mod import;
 pub(crate) mod preview;
