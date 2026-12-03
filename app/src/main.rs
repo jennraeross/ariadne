@@ -2598,6 +2598,16 @@ struct WritingApp {
     /// `ctx.input(|i| i.time)` snapshot when the current presentation
     /// started, for the elapsed timer. Session-only.
     present_started_at: Option<f64>,
+    /// Clock paused and when; the elapsed time excludes the paused spans.
+    present_paused: bool,
+    present_paused_at: Option<f64>,
+    present_paused_total: f64,
+    /// Audience window blacked out (B). Session-only.
+    present_black: bool,
+    /// Slide the clock is timing and when it was shown, for the per-slide
+    /// remainder in the presenter console.
+    present_slide_shown: usize,
+    present_slide_since: f64,
     /// Export toggle: emit the handout article (one section per slide with
     /// speaker notes as body text) instead of the plain export.
     /// Session-only.
@@ -4613,6 +4623,12 @@ impl WritingApp {
             present_index: 0,
             present_notes_visible: true,
             present_started_at: None,
+            present_paused: false,
+            present_paused_at: None,
+            present_paused_total: 0.0,
+            present_black: false,
+            present_slide_shown: usize::MAX,
+            present_slide_since: 0.0,
             handout_notes: false,
             present_colors: Vec::new(),
             present_font_family: None,
@@ -18787,6 +18803,12 @@ blockquote {
             present_index: 0,
             present_notes_visible: true,
             present_started_at: None,
+            present_paused: false,
+            present_paused_at: None,
+            present_paused_total: 0.0,
+            present_black: false,
+            present_slide_shown: usize::MAX,
+            present_slide_since: 0.0,
             handout_notes: false,
             present_colors: Vec::new(),
             present_font_family: None,
@@ -27269,20 +27291,78 @@ impl WritingApp {
         self.present_index = next.clamp(0, total as isize - 1) as usize;
     }
 
+    /// Elapsed presentation seconds, excluding paused spans.
+    fn present_elapsed_secs(&self, now: f64) -> f64 {
+        if screenshot_deterministic() {
+            return 0.0;
+        }
+        let Some(started) = self.present_started_at else {
+            return 0.0;
+        };
+        let end = self.present_paused_at.unwrap_or(now);
+        (end - started - self.present_paused_total).max(0.0)
+    }
+
     /// Elapsed presentation time as `mm:ss` (or `h:mm:ss` past an hour).
     fn present_elapsed(&self, now: f64) -> String {
         if screenshot_deterministic() {
             return "00:00".to_string();
         }
-        let secs = match self.present_started_at {
-            Some(t) => (now - t).max(0.0) as u64,
-            None => 0,
-        };
+        Self::clock_text(self.present_elapsed_secs(now))
+    }
+
+    /// `mm:ss`, or `h:mm:ss` past an hour.
+    fn clock_text(secs: f64) -> String {
+        let secs = secs.max(0.0) as u64;
         let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
         if h > 0 {
             format!("{h}:{m:02}:{s:02}")
         } else {
             format!("{m:02}:{s:02}")
+        }
+    }
+
+    /// The presentation's talk target, from a `talk: 5:00` line near the top
+    /// of the presented sheet. None hides the target clause.
+    fn present_talk_target(&self) -> Option<f64> {
+        let sheet = self.present_sheet.and_then(|i| self.sheets.get(i))?;
+        for line in sheet.content.lines().take(60) {
+            let trimmed = line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let Some(rest) = lower.strip_prefix("talk:") else {
+                continue;
+            };
+            return Self::parse_clock(rest.trim());
+        }
+        None
+    }
+
+    /// `M:SS`, `MM:SS` or `H:MM:SS` as seconds.
+    fn parse_clock(text: &str) -> Option<f64> {
+        let mut secs = 0.0;
+        let mut parts = 0;
+        for piece in text.split(':') {
+            let value: f64 = piece.trim().parse().ok()?;
+            secs = secs * 60.0 + value;
+            parts += 1;
+            if parts > 3 {
+                return None;
+            }
+        }
+        (parts >= 2).then_some(secs)
+    }
+
+    /// Pause or resume the elapsed clock.
+    fn present_toggle_pause(&mut self, now: f64) {
+        if self.present_paused {
+            if let Some(at) = self.present_paused_at {
+                self.present_paused_total += (now - at).max(0.0);
+            }
+            self.present_paused_at = None;
+            self.present_paused = false;
+        } else {
+            self.present_paused_at = Some(now);
+            self.present_paused = true;
         }
     }
 
@@ -28539,7 +28619,12 @@ impl WritingApp {
                     }) {
                         self.present_step(-1, total);
                     }
-                    self.render_audience_viewport(&vctx, ui);
+                    if self.present_black {
+                        let rect = ui.available_rect_before_wrap();
+                        ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                    } else {
+                        self.render_audience_viewport(&vctx, ui);
+                    }
                 });
         });
     }
@@ -28552,6 +28637,8 @@ impl WritingApp {
     /// row below. The Style tab edits the slide theme (font + rotating
     /// background colors) with a live filmstrip preview.
     fn show_presenter_console(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        // The clock runs whether or not the pointer moves.
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
         // Audience-first: decode the current slide before the filmstrip
         // below can spend the frame's image budget, so the separate
         // audience viewport (rendered later this frame) hits warm textures.
@@ -28570,63 +28657,457 @@ impl WritingApp {
         if self.present_index >= total {
             self.present_index = total - 1;
         }
+        // Console keys: slides move, B blacks the audience out, T pauses
+        // the clock, Esc ends. The audience viewport has its own handlers.
+        if self.present_tab == PresentTab::Slides {
+            let now = ctx.input(|i| i.time);
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::B)) {
+                self.present_black = !self.present_black;
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::T)) {
+                self.present_toggle_pause(now);
+            }
+            if ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)
+            }) {
+                self.present_step(1, total);
+            }
+            if ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp)
+            }) {
+                self.present_step(-1, total);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.close_present();
+                return;
+            }
+        }
         let layouts = self.present_layouts_cached();
         self.presenter_console_top_bar(ctx, ui, total);
         ui.add_space(10.0);
-        let body_h = (ui.available_height() - 210.0).max(300.0);
-        if ui.available_width() > 620.0 {
-            let sidebar_w = if ui.available_width() < 900.0 {
-                320.0
-            } else {
-                380.0
-            };
-            let stage_w = (ui.available_width() - sidebar_w - 14.0).max(300.0);
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(stage_w, body_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        self.presenter_console_stage(
-                            ctx,
-                            ui,
-                            slides.as_slice(),
-                            layouts.as_slice(),
-                            body_h,
-                            self.present_tab == PresentTab::Style,
-                        );
-                    },
-                );
-                ui.add_space(14.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(sidebar_w, body_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        if self.present_tab == PresentTab::Style {
-                            self.presenter_style_sidebar(ctx, ui, slides.as_slice(), body_h);
-                        } else {
-                            self.presenter_console_sidebar(ctx, ui, slides.as_slice(), body_h);
-                        }
-                    },
-                );
-            });
+        let spacious = ui.available_width() >= 820.0 && ui.available_height() >= 460.0;
+        if self.present_tab == PresentTab::Slides && spacious {
+            // The console proper: notes are the widest thing on screen.
+            self.presenter_console_body(ctx, ui, slides.as_slice(), layouts.as_slice(), total);
         } else {
-            self.presenter_console_stage(
-                ctx,
-                ui,
-                slides.as_slice(),
-                layouts.as_slice(),
-                body_h,
-                self.present_tab == PresentTab::Style,
-            );
-            ui.add_space(10.0);
-            if self.present_tab == PresentTab::Style {
-                self.presenter_style_sidebar(ctx, ui, slides.as_slice(), body_h);
+            let body_h = (ui.available_height() - 210.0).max(300.0);
+            if ui.available_width() > 620.0 {
+                let sidebar_w = if ui.available_width() < 900.0 {
+                    320.0
+                } else {
+                    380.0
+                };
+                let stage_w = (ui.available_width() - sidebar_w - 14.0).max(300.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(stage_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            self.presenter_console_stage(
+                                ctx,
+                                ui,
+                                slides.as_slice(),
+                                layouts.as_slice(),
+                                body_h,
+                                self.present_tab == PresentTab::Style,
+                            );
+                        },
+                    );
+                    ui.add_space(14.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(sidebar_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            if self.present_tab == PresentTab::Style {
+                                self.presenter_style_sidebar(ctx, ui, slides.as_slice(), body_h);
+                            } else {
+                                self.presenter_console_sidebar(ctx, ui, slides.as_slice(), body_h);
+                            }
+                        },
+                    );
+                });
             } else {
-                self.presenter_console_sidebar(ctx, ui, slides.as_slice(), body_h);
+                self.presenter_console_stage(
+                    ctx,
+                    ui,
+                    slides.as_slice(),
+                    layouts.as_slice(),
+                    body_h,
+                    self.present_tab == PresentTab::Style,
+                );
+                ui.add_space(10.0);
+                if self.present_tab == PresentTab::Style {
+                    self.presenter_style_sidebar(ctx, ui, slides.as_slice(), body_h);
+                } else {
+                    self.presenter_console_sidebar(ctx, ui, slides.as_slice(), body_h);
+                }
             }
+            ui.add_space(10.0);
+            self.presenter_filmstrip(ctx, ui, slides.as_slice(), layouts.as_slice(), false);
         }
-        ui.add_space(10.0);
-        self.presenter_filmstrip(ctx, ui, slides.as_slice(), layouts.as_slice(), false);
+    }
+
+    /// The presenter console at its designed proportions: now/next
+    /// thumbnails, speaker notes as the widest text, a clock rail and one
+    /// centred transport bar. Fixed-point layout, no new widgets.
+    fn presenter_console_body(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        slides: &[Slide],
+        layouts: &[SlideLayout],
+        total: usize,
+    ) {
+        let theme = self.theme;
+        let index = self.present_index.min(total.saturating_sub(1));
+        let now = ctx.input(|i| i.time);
+        if self.present_slide_shown != index {
+            self.present_slide_shown = index;
+            self.present_slide_since = now;
+        }
+        let area = ui.available_rect_before_wrap();
+        let bar_h = 64.0_f32;
+        let bar_top = (area.max.y - bar_h).max(area.min.y + 200.0);
+        let rail_x = (area.width() - 380.0)
+            .max(720.0)
+            .min((area.width() - 260.0).max(320.0));
+        let rail = area.min.x + rail_x;
+        let notes_w = (rail_x - 40.0).max(260.0);
+
+        // NOW and NEXT, the existing slide render at thumbnail size.
+        let now_rect =
+            egui::Rect::from_min_size(area.min + egui::vec2(20.0, 72.0), egui::vec2(300.0, 146.0));
+        self.presenter_thumb(ctx, ui, slides, layouts, index, now_rect, true);
+        self.presenter_text(
+            ui,
+            egui::pos2(area.min.x + 20.0, area.min.y + 226.0),
+            &format!("Slide {} of {total}", index + 1),
+            8.5,
+            theme.text_faint(),
+            false,
+        );
+        if index + 1 < total {
+            let next_rect = egui::Rect::from_min_size(
+                area.min + egui::vec2(340.0, 72.0),
+                egui::vec2(150.0, 86.0),
+            );
+            self.presenter_thumb(ctx, ui, slides, layouts, index + 1, next_rect, false);
+            self.presenter_text(
+                ui,
+                egui::pos2(area.min.x + 340.0, area.min.y + 164.0),
+                &format!("Slide {}", index + 2),
+                8.5,
+                theme.text_faint(),
+                false,
+            );
+        }
+
+        // Notes: the widest text on screen, which is the point.
+        self.presenter_text(
+            ui,
+            egui::pos2(area.min.x + 20.0, area.min.y + 246.0),
+            &format!("NOTES \u{00B7} SLIDE {}", index + 1),
+            7.5,
+            theme.accent(),
+            true,
+        );
+        let notes = slides[index].notes_text();
+        let notes_empty = notes.is_empty();
+        let notes_rect = egui::Rect::from_min_max(
+            egui::pos2(area.min.x + 20.0, area.min.y + 262.0),
+            egui::pos2(area.min.x + 20.0 + notes_w, bar_top - 12.0),
+        );
+        let mut notes_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(notes_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        notes_ui.set_clip_rect(notes_rect.intersect(ui.clip_rect()));
+        notes_ui.add(
+            egui::Label::new(
+                RichText::new(if notes.is_empty() {
+                    "No notes for this slide.".to_string()
+                } else {
+                    notes
+                })
+                .size(15.0)
+                .line_height(Some(26.25))
+                .color(if notes_empty {
+                    theme.text_faint()
+                } else {
+                    theme.text_main()
+                }),
+            )
+            .wrap(),
+        );
+
+        // Clock rail.
+        let elapsed = self.present_elapsed_secs(now);
+        let target = self.present_talk_target();
+        self.presenter_text(
+            ui,
+            egui::pos2(rail, area.min.y + 58.0),
+            "ELAPSED",
+            7.5,
+            theme.text_faint(),
+            true,
+        );
+        self.presenter_text(
+            ui,
+            egui::pos2(rail, area.min.y + 70.0),
+            &Self::clock_text(elapsed),
+            34.0,
+            theme.text_bright(),
+            true,
+        );
+        if let Some(target) = target {
+            let per_slide = target / total.max(1) as f64;
+            let on_slide = if screenshot_deterministic() {
+                0.0
+            } else {
+                (now - self.present_slide_since).max(0.0).min(per_slide)
+            };
+            let left = (per_slide - on_slide).max(0.0).ceil() as u64;
+            self.presenter_text(
+                ui,
+                egui::pos2(rail, area.min.y + 112.0),
+                &format!(
+                    "of {} talk \u{00B7} {left} s left on this slide",
+                    Self::clock_text(target)
+                ),
+                8.5,
+                theme.text_dim(),
+                false,
+            );
+            let frac = (elapsed / target).clamp(0.0, 1.0) as f32;
+            let track = egui::Rect::from_min_size(
+                egui::pos2(rail, area.min.y + 130.0),
+                egui::vec2(340.0, 4.0),
+            );
+            ui.painter()
+                .rect_filled(track, 2.0, theme.bg_sheets_header());
+            let mut fill = track;
+            fill.set_width(track.width() * frac);
+            ui.painter().rect_filled(fill, 2.0, theme.accent());
+        }
+
+        // Controls.
+        let buttons = egui::Rect::from_min_size(
+            egui::pos2(rail, area.min.y + 146.0),
+            egui::vec2(340.0, 26.0),
+        );
+        let mut controls = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(buttons)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        controls.spacing_mut().item_spacing.x = 8.0;
+        if controls
+            .add_sized(
+                [70.0, 26.0],
+                egui::Button::new(
+                    RichText::new(if self.present_paused {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    })
+                    .size(10.0),
+                ),
+            )
+            .clicked()
+        {
+            self.present_toggle_pause(now);
+        }
+        if controls
+            .add_sized(
+                [64.0, 26.0],
+                egui::Button::new(RichText::new("Reset").size(10.0)),
+            )
+            .clicked()
+        {
+            self.present_started_at = Some(now);
+            self.present_paused = false;
+            self.present_paused_at = None;
+            self.present_paused_total = 0.0;
+            self.present_slide_since = now;
+        }
+        if controls
+            .add_sized(
+                [64.0, 26.0],
+                egui::Button::new(RichText::new("Black").size(10.0)),
+            )
+            .clicked()
+        {
+            self.present_black = !self.present_black;
+        }
+
+        self.presenter_text(
+            ui,
+            egui::pos2(rail, area.min.y + 186.0),
+            "PROGRESS",
+            7.5,
+            theme.text_faint(),
+            true,
+        );
+        for i in 0..total.min(8) {
+            let tick = egui::Rect::from_min_size(
+                egui::pos2(rail + i as f32 * 43.0, area.min.y + 200.0),
+                egui::vec2(36.0, 4.0),
+            );
+            ui.painter().rect_filled(
+                tick,
+                2.0,
+                if i <= index {
+                    theme.accent()
+                } else {
+                    theme.card_selected()
+                },
+            );
+        }
+        self.presenter_text(
+            ui,
+            egui::pos2(rail, area.min.y + 216.0),
+            &format!(
+                "{} {} change slide \u{00B7} B black \u{00B7} T pause clock \u{00B7} Esc end",
+                icon::ARROW_LEFT,
+                icon::ARROW_RIGHT
+            ),
+            8.0,
+            theme.text_faint(),
+            false,
+        );
+
+        // One centred transport bar where the hands are.
+        ui.painter().hline(
+            area.x_range(),
+            bar_top,
+            egui::Stroke::new(1.0, theme.bg_sheets_header()),
+        );
+        let cx = area.center().x;
+        let prev = egui::Rect::from_min_size(
+            egui::pos2(cx - 170.0, bar_top + 17.0),
+            egui::vec2(140.0, 30.0),
+        );
+        let next = egui::Rect::from_min_size(
+            egui::pos2(cx - 18.0, bar_top + 17.0),
+            egui::vec2(140.0, 30.0),
+        );
+        let mut transport = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(prev)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if transport
+            .add_sized(
+                [140.0, 30.0],
+                egui::Button::new(
+                    RichText::new(format!("{}  Previous", icon::ARROW_LEFT)).size(10.5),
+                )
+                .fill(theme.card_selected())
+                .stroke(egui::Stroke::new(1.0, theme.bg_sheets_header())),
+            )
+            .clicked()
+        {
+            self.present_step(-1, total);
+        }
+        let mut transport = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(next)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if transport
+            .add_sized(
+                [140.0, 30.0],
+                egui::Button::new(
+                    RichText::new(format!("Next  {}", icon::ARROW_RIGHT))
+                        .size(10.5)
+                        .strong()
+                        .color(theme.bg_app()),
+                )
+                .fill(theme.accent()),
+            )
+            .clicked()
+        {
+            self.present_step(1, total);
+        }
+        self.presenter_text(
+            ui,
+            egui::pos2(cx + 140.0, bar_top + 25.0),
+            &format!("{} / {total}", index + 1),
+            10.0,
+            theme.text_dim(),
+            false,
+        );
+    }
+
+    /// One slide as a read-only thumbnail with its border.
+    fn presenter_thumb(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        slides: &[Slide],
+        layouts: &[SlideLayout],
+        index: usize,
+        rect: egui::Rect,
+        current: bool,
+    ) {
+        let theme = self.theme;
+        let scheme = self.slide_scheme(index);
+        ui.painter()
+            .rect_filled(rect, 4.0, scheme.bg.unwrap_or(theme.card_selected()));
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(
+                if current { 2.0 } else { 1.0 },
+                if current {
+                    theme.accent()
+                } else {
+                    theme.bg_sheets_header()
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        self.render_slide(
+            ctx,
+            &mut child,
+            &slides[index],
+            index,
+            (rect.width() / 900.0).clamp(0.15, 1.0),
+            layouts.get(index).copied().unwrap_or(SlideLayout::Stacked),
+            rect.height(),
+        );
+    }
+
+    /// A single short label at a point, used by the console's fixed layout.
+    fn presenter_text(
+        &self,
+        ui: &mut egui::Ui,
+        pos: egui::Pos2,
+        text: &str,
+        size: f32,
+        color: Color32,
+        strong: bool,
+    ) {
+        let rect = egui::Rect::from_min_size(pos, egui::vec2(360.0, size * 1.6));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+        );
+        let mut rich = RichText::new(text).size(size).color(color);
+        if strong {
+            rich = rich.strong();
+        }
+        child.add(egui::Label::new(rich).selectable(false));
     }
 
     /// Presenter top bar: title, centered timer and slide count, audience
@@ -34565,6 +35046,12 @@ mod tests {
             present_index: 0,
             present_notes_visible: true,
             present_started_at: None,
+            present_paused: false,
+            present_paused_at: None,
+            present_paused_total: 0.0,
+            present_black: false,
+            present_slide_shown: usize::MAX,
+            present_slide_since: 0.0,
             handout_notes: false,
             present_tab: PresentTab::default(),
             coolors_draft: String::new(),
@@ -36276,6 +36763,12 @@ mod tests {
             present_index: 0,
             present_notes_visible: true,
             present_started_at: None,
+            present_paused: false,
+            present_paused_at: None,
+            present_paused_total: 0.0,
+            present_black: false,
+            present_slide_shown: usize::MAX,
+            present_slide_since: 0.0,
             handout_notes: false,
             present_tab: PresentTab::default(),
             coolors_draft: String::new(),
