@@ -578,7 +578,7 @@ fn professional_template_parses_and_applies() {
 #[test]
 fn builtin_templates_parse_and_apply() {
     let _storage = isolate_storage();
-    for (name, css) in crate::VIRTUAL_STYLES {
+    for (name, css) in crate::export::styles::VIRTUAL_STYLES {
         let theme = ExportTheme::from_css(css);
         match name {
             "Manuscript" => {

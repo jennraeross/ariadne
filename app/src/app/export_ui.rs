@@ -3,7 +3,11 @@
 
 use std::path::PathBuf;
 
-use egui::{RichText, ScrollArea, Vec2};
+use crate::export::styles::{is_reserved_style, virtual_style_css, STYLE_TEMPLATE, VIRTUAL_STYLES};
+use crate::icons as icon;
+use crate::{ExportTheme, PendingDialog, StyleEditState};
+
+use egui::{Color32, FontId, RichText, ScrollArea, Vec2};
 
 use crate::{ExportFormat, WritingApp};
 
@@ -362,6 +366,875 @@ impl WritingApp {
                 std::io::ErrorKind::Unsupported,
                 "opening files is not supported on this platform",
             ))
+        }
+    }
+}
+
+impl WritingApp {
+    /// One styled row in the export style list.
+    pub(crate) fn export_style_row(&self, ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), egui::Sense::click());
+        if selected {
+            ui.painter()
+                .rect_filled(rect, 8.0, self.theme.accent_soft());
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, 8.0, self.theme.card_hover());
+        }
+        let swatch = egui::Rect::from_min_size(
+            rect.left_top() + Vec2::new(12.0, 9.0),
+            Vec2::new(12.0, 12.0),
+        );
+        ui.painter().rect_filled(
+            swatch,
+            3.0,
+            if selected {
+                self.theme.accent()
+            } else {
+                self.theme.text_faint()
+            },
+        );
+        ui.painter().text(
+            egui::pos2(rect.left() + 34.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(12.0),
+            if selected {
+                self.theme.accent()
+            } else {
+                self.theme.text_main()
+            },
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp.clicked()
+    }
+
+    /// One format card in the export grid.
+    pub(crate) fn export_format_card(
+        &self,
+        ui: &mut egui::Ui,
+        fmt: ExportFormat,
+        selected: bool,
+        width: f32,
+    ) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 76.0), egui::Sense::click());
+        let fill = if selected {
+            self.theme.accent_soft()
+        } else if resp.hovered() {
+            self.theme.card_hover()
+        } else {
+            self.theme.card_selected()
+        };
+        ui.painter().rect(
+            rect,
+            10.0,
+            fill,
+            egui::Stroke::new(
+                if selected { 2.0 } else { 1.0 },
+                if selected {
+                    self.theme.accent()
+                } else {
+                    self.theme.bg_sheets_header()
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let tile =
+            egui::Rect::from_min_size(rect.left_top() + Vec2::new(12.0, 12.0), Vec2::splat(26.0));
+        ui.painter().rect_filled(
+            tile,
+            6.0,
+            if selected {
+                self.theme.card_selected()
+            } else {
+                self.theme.bg_sidebar()
+            },
+        );
+        ui.painter().text(
+            tile.center(),
+            egui::Align2::CENTER_CENTER,
+            fmt.icon(),
+            FontId::proportional(13.0),
+            if selected {
+                self.theme.accent()
+            } else {
+                self.theme.text_dim()
+            },
+        );
+        ui.painter().text(
+            egui::pos2(rect.left() + 12.0, rect.top() + 44.0),
+            egui::Align2::LEFT_TOP,
+            fmt.short_label(),
+            FontId::proportional(12.0),
+            if selected {
+                self.theme.accent()
+            } else {
+                self.theme.text_bright()
+            },
+        );
+        ui.painter().text(
+            egui::pos2(rect.left() + 12.0, rect.top() + 60.0),
+            egui::Align2::LEFT_TOP,
+            match fmt {
+                ExportFormat::Pdf => "Print-ready",
+                ExportFormat::Docx => "Word",
+                ExportFormat::Epub => "Ebook",
+                ExportFormat::Html => "Web page",
+                ExportFormat::Rtf => "Rich text",
+                ExportFormat::Md => "Source",
+                ExportFormat::Odt => "LibreOffice",
+                ExportFormat::Latex => "Typesetting",
+            },
+            FontId::proportional(9.5),
+            self.theme.text_faint(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp.clicked()
+    }
+
+    pub(crate) fn show_export_popover(&mut self, ctx: &egui::Context) {
+        if !self.show_export_popover {
+            return;
+        }
+        // Deferred so the card rows stay read-only inside their closures.
+        let mut apply_style: Option<String> = None;
+        let mut apply_format: Option<ExportFormat> = None;
+        let mut do_new_style = false;
+        let mut do_edit_style = false;
+        let mut do_remove_style = false;
+        let mut do_import_style = false;
+        let mut do_attach_font = false;
+        let mut do_clear_fonts = false;
+        let mut do_preview = false;
+        let mut do_save = false;
+        let mut do_share = false;
+        let mut do_archive = false;
+        let mut do_import_archive = false;
+        let mut close = false;
+        let targets = self.export_targets();
+        let count = targets.len();
+        let can_act = !targets.is_empty();
+        let mut styles = vec!["Built-in".to_string()];
+        styles.extend(VIRTUAL_STYLES.iter().map(|(n, _)| n.to_string()));
+        styles.extend(Self::list_styles());
+        if !styles.contains(&self.export_css_name) {
+            styles.push(self.export_css_name.clone());
+        }
+        let preview_title = self
+            .sheets
+            .get(self.selected_sheet)
+            .map(|s| Self::inferred_title(&s.content))
+            .unwrap_or_else(|| "Untitled".to_string());
+        let preview_theme = ExportTheme::from_css(&self.export_css);
+        let preview_title_family = self.preview_font(ctx, &preview_theme.title);
+        let preview_body_family = self.preview_font(ctx, &preview_theme.body);
+        let preview_title_size = (preview_theme.title.size_pt * 0.62).clamp(7.0, 10.0);
+        let preview_body_size = (preview_theme.body.size_pt * 0.62).clamp(6.0, 8.5);
+        let preview_body_text = self
+            .sheets
+            .get(self.selected_sheet)
+            .map(|s| {
+                s.content
+                    .lines()
+                    .map(|line| line.trim())
+                    .find(|line| !line.is_empty() && !line.starts_with('#'))
+                    .unwrap_or("")
+                    .chars()
+                    .take(120)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let screen = ctx.viewport_rect();
+        // The rail stays as long as it fits (down to 640, a wasm case);
+        // the preview goes first, below 860. The popover keeps clear of the
+        // window edges.
+        let dropdown = screen.width() < 640.0;
+        let no_preview = screen.width() < 860.0;
+        let size = Vec2::new(
+            (screen.width() - 40.0).clamp(660.0, 760.0),
+            (screen.height() - 40.0).clamp(380.0, 640.0),
+        );
+        egui::Window::new("Export")
+        .id(egui::Id::new("export_modal"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_pos(screen.center() - size * 0.5)
+        .fixed_size(size)
+        .frame(self.modal_frame())
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            self.modal_top_bar(ui, "Export", &mut close, size.x - 8.0);
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 32,
+                    right: 32,
+                    top: 18,
+                    bottom: 14,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    ui.label(
+                        RichText::new("Export")
+                            .size(24.0)
+                            .strong()
+                            .color(self.theme.text_bright()),
+                    );
+                    ui.label(
+                        RichText::new(if count == 0 {
+                            "Nothing selected to export".to_string()
+                        } else if count == 1 {
+                            "1 sheet selected  ·  Ariadne library".to_string()
+                        } else {
+                            format!("{count} sheets selected  ·  Ariadne library")
+                        })
+                        .size(11.5)
+                        .color(self.theme.text_dim()),
+                    );
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(12.0);
+                    let body_h = (size.y - 250.0).max(290.0);
+                    if dropdown {
+                        let block_w = 396.0;
+                        let body_max = (size.y - 170.0).max(160.0);
+                        ScrollArea::vertical()
+                            .max_height(body_max)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(
+                                        ((ui.available_width() - block_w) * 0.5).max(0.0),
+                                    );
+                                    ui.vertical(|ui| {
+                                        ui.set_width(block_w);
+                                        Self::dashboard_section(
+                                            ui,
+                                            self.theme,
+                                            "STYLE",
+                                        );
+                                        let mut chosen: Option<String> = None;
+                                        egui::ComboBox::from_id_salt(
+                                            "export style narrow",
+                                        )
+                                        .selected_text(self.export_css_name.clone())
+                                        .width(block_w)
+                                        .show_ui(ui, |ui| {
+                                            for name in &styles {
+                                                if ui
+                                                    .selectable_label(
+                                                        self.export_css_name == *name,
+                                                        name,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(name.clone());
+                                                }
+                                            }
+                                            ui.separator();
+                                            if ui.button("New style…").clicked() {
+                                                do_new_style = true;
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button("Edit this style…")
+                                                .clicked()
+                                            {
+                                                do_edit_style = true;
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button("Import a .css style…")
+                                                .clicked()
+                                            {
+                                                do_import_style = true;
+                                                ui.close();
+                                            }
+                                            if ui.button("Attach a font…").clicked() {
+                                                do_attach_font = true;
+                                                ui.close();
+                                            }
+                                        });
+                                        if let Some(name) = chosen {
+                                            apply_style = Some(name);
+                                        }
+                                        ui.add_space(10.0);
+                                        Self::dashboard_section(
+                                            ui,
+                                            self.theme,
+                                            "FORMAT",
+                                        );
+                                        for row in
+                                            ExportFormat::grid_order().chunks(3)
+                                        {
+                                            ui.horizontal(|ui| {
+                                                for &fmt in row {
+                                                    if self.export_format_card(
+                                                        ui,
+                                                        fmt,
+                                                        self.export_format == fmt,
+                                                        128.0,
+                                                    ) {
+                                                        apply_format = Some(fmt);
+                                                    }
+                                                    ui.add_space(6.0);
+                                                }
+                                            });
+                                            ui.add_space(8.0);
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(
+                                                &mut self.handout_notes,
+                                                RichText::new(
+                                                    "Handout notes  ·  include speaker notes",
+                                                )
+                                                .size(10.5),
+                                            );
+                                        });
+                                        if !no_preview {
+                                            ui.add_space(10.0);
+                                            Self::dashboard_section(
+                                                ui,
+                                                self.theme,
+                                                "PREVIEW",
+                                            );
+                                            egui::Frame::new()
+                                                .fill(self.theme.bg_sheets())
+                                                .stroke(egui::Stroke::new(
+                                                    1.0,
+                                                    self.theme.bg_sheets_header(),
+                                                ))
+                                                .corner_radius(10.0)
+                                                .inner_margin(egui::Margin::symmetric(
+                                                    14, 12,
+                                                ))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        egui::Frame::new()
+                                                            .fill(Color32::WHITE)
+                                                            .corner_radius(4.0)
+                                                            .inner_margin(
+                                                                egui::Margin::symmetric(
+                                                                    9, 9,
+                                                                ),
+                                                            )
+                                                            .show(ui, |ui| {
+                                                                ui.set_width(118.0);
+                                                                ui.vertical(|ui| {
+                                                                    ui.label(
+                                                                        RichText::new(
+                                                                            &preview_title,
+                                                                        )
+                                                                        .font(FontId::new(
+                                                                            preview_title_size,
+                                                                            preview_title_family.clone(),
+                                                                        ))
+                                                                        .color(Color32::from_rgb(45, 42, 38)),
+                                                                    );
+                                                                    for width in
+                                                                        [104.0, 88.0, 112.0]
+                                                                    {
+                                                                        let (rect, _) = ui.allocate_exact_size(
+                                                                            Vec2::new(width, 3.0),
+                                                                            egui::Sense::hover(),
+                                                                        );
+                                                                        ui.painter().rect_filled(
+                                                                            rect,
+                                                                            2.0,
+                                                                            Color32::from_rgb(217, 208, 194),
+                                                                        );
+                                                                        ui.add_space(4.0);
+                                                                    }
+                                                                });
+                                                            });
+                                                        ui.add_space(14.0);
+                                                        ui.vertical(|ui| {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "{}  ·  {}",
+                                                                    self.export_css_name,
+                                                                    self.export_format.short_label()
+                                                                ))
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(self.theme.text_bright()),
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(
+                                                                    "Preview opens a separate window with every page.",
+                                                                )
+                                                                .size(9.5)
+                                                                .color(self.theme.text_faint()),
+                                                            );
+                                                        });
+                                                    });
+                                                });
+                                        }
+                                    });
+                                });
+                            });
+                    } else {
+                    // Content 624 wide at the 660 popover: rail 168 +
+                    // 14 + 3x128 + 2x6 = 598, centred in the slack.
+                    let block_w = 598.0;
+                    ui.horizontal(|ui| {
+                        ui.add_space(((ui.available_width() - block_w) * 0.5).max(0.0));
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(168.0, body_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                Self::dashboard_section(ui, self.theme, "STYLE");
+                                for name in &styles {
+                                    if self.export_style_row(
+                                        ui,
+                                        name,
+                                        self.export_css_name == *name,
+                                    ) {
+                                        apply_style = Some(name.clone());
+                                    }
+                                }
+                                ui.add_space(12.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!(
+                                                "{}  New style",
+                                                icon::PLUS
+                                            ))
+                                            .size(11.0)
+                                            .color(self.theme.accent()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    do_new_style = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Built-ins open as a copy to edit.")
+                                        .size(9.5)
+                                        .color(self.theme.text_faint()),
+                                );
+                                ui.add_space(12.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(icon::PENCIL_SIMPLE)
+                                                    .size(15.0),
+                                            )
+                                            .fill(Color32::TRANSPARENT),
+                                        )
+                                        .on_hover_text(if self.export_css_name == "Built-in" {
+                                            "Built-in cannot be edited"
+                                        } else if is_reserved_style(&self.export_css_name) {
+                                            "Open a customizable copy"
+                                        } else {
+                                            "Edit this style"
+                                        })
+                                        .clicked()
+                                    {
+                                        do_edit_style = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(icon::DOWNLOAD_SIMPLE)
+                                                    .size(15.0),
+                                            )
+                                            .fill(Color32::TRANSPARENT),
+                                        )
+                                        .on_hover_text("Import a .css style file")
+                                        .clicked()
+                                    {
+                                        do_import_style = true;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !is_reserved_style(&self.export_css_name),
+                                            egui::Button::new(
+                                                RichText::new(icon::TRASH).size(15.0),
+                                            )
+                                            .fill(Color32::TRANSPARENT),
+                                        )
+                                        .on_hover_text("Delete this style file")
+                                        .clicked()
+                                    {
+                                        do_remove_style = true;
+                                    }
+                                    ui.label(
+                                        RichText::new(if self.attached_fonts.is_empty() {
+                                            "system fonts".to_string()
+                                        } else {
+                                            format!(
+                                                "{} attached",
+                                                self.attached_fonts.len()
+                                            )
+                                        })
+                                        .size(9.0)
+                                        .color(self.theme.text_faint()),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(icon::PAPERCLIP).size(14.0),
+                                            )
+                                            .fill(Color32::TRANSPARENT),
+                                        )
+                                        .on_hover_text(
+                                            "Attach a font file (.ttf, .otf, .ttc)",
+                                        )
+                                        .clicked()
+                                    {
+                                        do_attach_font = true;
+                                    }
+                                    if !self.attached_fonts.is_empty()
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(icon::X).size(14.0),
+                                                )
+                                                .fill(Color32::TRANSPARENT),
+                                            )
+                                            .on_hover_text("Clear attached fonts")
+                                            .clicked()
+                                    {
+                                        do_clear_fonts = true;
+                                    }
+                                });
+                            },
+                        );
+                        ui.add_space(14.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), body_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                Self::dashboard_section(ui, self.theme, "FORMAT");
+                                for row in ExportFormat::grid_order().chunks(3) {
+                                    ui.horizontal(|ui| {
+                                        for &fmt in row {
+                                            if self.export_format_card(
+                                                ui,
+                                                fmt,
+                                                self.export_format == fmt,
+                                                128.0,
+                                            ) {
+                                                apply_format = Some(fmt);
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+                                    });
+                                    ui.add_space(10.0);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut self.handout_notes,
+                                        RichText::new(
+                                            "Handout notes  ·  include speaker notes",
+                                        )
+                                        .size(10.5),
+                                    );
+                                });
+                                ui.add_space(10.0);
+                                if !no_preview {
+                                Self::dashboard_section(ui, self.theme, "PREVIEW");
+                                egui::Frame::new()
+                                    .fill(self.theme.bg_sheets())
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        self.theme.bg_sheets_header(),
+                                    ))
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin::symmetric(16, 14))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            egui::Frame::new()
+                                                .fill(Color32::WHITE)
+                                                .stroke(egui::Stroke::new(
+                                                    1.0,
+                                                    self.theme.bg_sheets_header(),
+                                                ))
+                                                .corner_radius(4.0)
+                                                .inner_margin(egui::Margin::symmetric(10, 10))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(158.0);
+                                                    ui.vertical(|ui| {
+                                                        let mut title_text =
+                                                            RichText::new(&preview_title)
+                                                                .font(FontId::new(
+                                                                    preview_title_size,
+                                                                    preview_title_family
+                                                                        .clone(),
+                                                                ))
+                                                                .color(Color32::from_rgb(
+                                                                    45, 42, 38,
+                                                                ));
+                                                        if preview_theme.title.bold {
+                                                            title_text = title_text.strong();
+                                                        }
+                                                        ui.label(title_text);
+                                                        if !preview_body_text.is_empty() {
+                                                            ui.add_space(2.0);
+                                                            ui.label(
+                                                                RichText::new(
+                                                                    &preview_body_text,
+                                                                )
+                                                                .font(FontId::new(
+                                                                    preview_body_size,
+                                                                    preview_body_family
+                                                                        .clone(),
+                                                                ))
+                                                                .color(Color32::from_rgb(
+                                                                    92, 86, 76,
+                                                                )),
+                                                            );
+                                                        }
+                                                        ui.add_space(4.0);
+                                                        for width in [
+                                                            146.0, 122.0, 138.0, 100.0,
+                                                            142.0, 128.0,
+                                                        ] {
+                                                            let (rect, _) = ui
+                                                                .allocate_exact_size(
+                                                                    Vec2::new(width, 4.0),
+                                                                    egui::Sense::hover(),
+                                                                );
+                                                            ui.painter().rect_filled(
+                                                                rect,
+                                                                2.0,
+                                                                Color32::from_rgb(
+                                                                    217, 208, 194,
+                                                                ),
+                                                            );
+                                                            ui.add_space(4.0);
+                                                        }
+                                                    });
+                                                });
+                                            ui.add_space(20.0);
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}  ·  {}",
+                                                        self.export_css_name,
+                                                        self.export_format.short_label()
+                                                    ))
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(self.theme.text_bright()),
+                                                );
+                                                ui.add_space(3.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "The selected style applies to every page.",
+                                                    )
+                                                    .size(10.0)
+                                                    .color(self.theme.text_faint()),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Preview opens a separate window with every page.",
+                                                    )
+                                                    .size(10.0)
+                                                    .color(self.theme.text_faint()),
+                                                );
+                                            });
+                                        });
+                                    });
+                                }
+                            },
+                        );
+                    });
+                    }
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(if dropdown
+                                        || screen.width() < 760.0
+                                    {
+                                        format!("{}  Share", icon::ARCHIVE)
+                                    } else {
+                                        format!(
+                                            "{}  Share project archive (.zip)",
+                                            icon::ARCHIVE
+                                        )
+                                    })
+                                    .size(10.5)
+                                    .color(self.theme.accent()),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            do_archive = true;
+                        }
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .add_enabled(
+                                        can_act,
+                                        egui::Button::new(
+                                            RichText::new("Save to file")
+                                                .size(10.5)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(self.theme.accent())
+                                        .min_size(Vec2::new(100.0, 26.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    do_save = true;
+                                }
+                                if !no_preview {
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add_enabled(
+                                            can_act,
+                                            egui::Button::new(
+                                                RichText::new("Preview").size(10.5),
+                                            )
+                                            .fill(self.theme.card_selected())
+                                            .stroke(egui::Stroke::new(
+                                                1.0,
+                                                self.theme.bg_sheets_header(),
+                                            ))
+                                            .min_size(Vec2::new(72.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        do_preview = true;
+                                    }
+                                }
+                                ui.add_space(6.0);
+                                if ui
+                                    .add_enabled(
+                                        can_act,
+                                        egui::Button::new(
+                                            RichText::new("Open").size(10.5),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Open with the default app")
+                                    .clicked()
+                                {
+                                    do_share = true;
+                                }
+                            },
+                        );
+                    });
+                });
+                // Rare enough for the wide layout; at the narrow sizes
+                // it would push the dialog past the window.
+                if screen.width() >= 760.0 {
+                    ui.add_space(6.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!(
+                                    "{}  Import project archive…",
+                                    icon::FILE_ZIP
+                                ))
+                                .size(10.5)
+                                .color(self.theme.text_faint()),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Merge a .zip backup into this library")
+                        .clicked()
+                    {
+                        do_import_archive = true;
+                    }
+                }
+            self.modal_bar_finish(ui, "Export", &mut close);
+        });
+        if close {
+            self.show_export_popover = false;
+            return;
+        }
+        if let Some(name) = apply_style {
+            self.apply_named_style(&name);
+        }
+        if let Some(fmt) = apply_format {
+            self.export_format = fmt;
+            self.save_library();
+        }
+        if do_new_style {
+            self.style_editor = Some(StyleEditState {
+                name: String::new(),
+                content: STYLE_TEMPLATE.to_string(),
+                is_new: true,
+            });
+        }
+        if do_edit_style {
+            match self.export_css_name.as_str() {
+                "Built-in" => {}
+                name if virtual_style_css(name).is_some() => {
+                    self.style_editor = Some(StyleEditState {
+                        name: format!("{name} copy"),
+                        content: virtual_style_css(name).unwrap_or_default().to_string(),
+                        is_new: true,
+                    });
+                }
+                name => {
+                    let content = Self::styles_dir()
+                        .and_then(|d| std::fs::read_to_string(d.join(format!("{name}.css"))).ok())
+                        .unwrap_or_default();
+                    self.style_editor = Some(StyleEditState {
+                        name: name.to_string(),
+                        content,
+                        is_new: false,
+                    });
+                }
+            }
+        }
+        if do_remove_style {
+            let name = self.export_css_name.clone();
+            self.remove_style(&name);
+        }
+        if do_import_style {
+            #[cfg(feature = "dialogs")]
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::open().filter("CSS stylesheet", &["css"]),
+                PendingDialog::ImportStyle,
+            );
+            #[cfg(not(feature = "dialogs"))]
+            {
+                self.status = "Loading a style needs the dialogs feature".to_string();
+            }
+        }
+        if do_attach_font {
+            self.attach_font_file();
+        }
+        if do_clear_fonts {
+            self.attached_fonts.clear();
+            self.status = "Attached fonts cleared".to_string();
+            self.save_library();
+        }
+        let fmt = self.export_format;
+        if do_import_archive {
+            self.show_export_popover = false;
+            self.import_project_archive();
+        } else if do_archive {
+            self.save_project_archive();
+            self.show_export_popover = false;
+        } else if do_preview {
+            self.open_preview_window(fmt);
+        } else if do_save {
+            self.export_format = fmt;
+            self.save_library();
+            self.do_export(fmt);
+            self.show_export_popover = false;
+        } else if do_share {
+            self.share_export(fmt);
         }
     }
 }

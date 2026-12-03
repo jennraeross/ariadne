@@ -3,6 +3,7 @@
 
 pub(crate) mod archive;
 pub(crate) mod conflicts;
+pub(crate) mod dashboard;
 pub(crate) mod editing;
 pub(crate) mod export_ui;
 pub(crate) mod find;
@@ -10,6 +11,7 @@ pub(crate) mod grammar;
 pub(crate) mod history;
 pub(crate) mod images;
 pub(crate) mod import;
+pub(crate) mod keywords;
 pub(crate) mod library;
 pub(crate) mod links;
 pub(crate) mod menus;
@@ -19,6 +21,8 @@ pub(crate) mod preview;
 pub(crate) mod saveload;
 pub(crate) mod search;
 pub(crate) mod selection;
+pub(crate) mod settings;
 pub(crate) mod stats;
 pub(crate) mod storage;
 pub(crate) mod sync;
+pub(crate) mod theme_editor;
