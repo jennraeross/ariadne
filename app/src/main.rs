@@ -2604,10 +2604,6 @@ struct WritingApp {
     present_paused_total: f64,
     /// Audience window blacked out (B). Session-only.
     present_black: bool,
-    /// Slide the clock is timing and when it was shown, for the per-slide
-    /// remainder in the presenter console.
-    present_slide_shown: usize,
-    present_slide_since: f64,
     /// Export toggle: emit the handout article (one section per slide with
     /// speaker notes as body text) instead of the plain export.
     /// Session-only.
@@ -4627,8 +4623,6 @@ impl WritingApp {
             present_paused_at: None,
             present_paused_total: 0.0,
             present_black: false,
-            present_slide_shown: usize::MAX,
-            present_slide_since: 0.0,
             handout_notes: false,
             present_colors: Vec::new(),
             present_font_family: None,
@@ -18807,8 +18801,6 @@ blockquote {
             present_paused_at: None,
             present_paused_total: 0.0,
             present_black: false,
-            present_slide_shown: usize::MAX,
-            present_slide_since: 0.0,
             handout_notes: false,
             present_colors: Vec::new(),
             present_font_family: None,
@@ -27178,9 +27170,31 @@ impl WritingApp {
     /// edits apply immediately.
     fn present_slides(&self) -> Vec<Slide> {
         match self.present_sheet.and_then(|i| self.sheets.get(i)) {
-            Some(sheet) => Self::slides_from_content(&sheet.content),
+            Some(sheet) => Self::slides_from_content(&Self::present_source(&sheet.content)),
             None => Vec::new(),
         }
+    }
+
+    /// The presentation body without the metadata lines the console reads,
+    /// so a `talk: 5:00` line never shows up as prose, notes or a slide.
+    /// Only the first lines are checked; the sheet itself keeps the line.
+    fn present_source(content: &str) -> String {
+        let has_meta = content
+            .lines()
+            .take(60)
+            .any(|line| line.trim().to_ascii_lowercase().starts_with("talk:"));
+        if !has_meta {
+            return content.to_string();
+        }
+        let mut out = String::with_capacity(content.len());
+        for line in content.lines() {
+            if line.trim().to_ascii_lowercase().starts_with("talk:") {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     }
 
     /// Cheap hash of the presented sheet content for cache invalidation.
@@ -27208,7 +27222,7 @@ impl WritingApp {
         };
         if stale {
             let slides: Vec<Slide> = match self.present_sheet.and_then(|i| self.sheets.get(i)) {
-                Some(sheet) => Self::slides_from_content(&sheet.content),
+                Some(sheet) => Self::slides_from_content(&Self::present_source(&sheet.content)),
                 None => Vec::new(),
             };
             let layouts = Self::slide_layouts(&slides);
@@ -28763,10 +28777,6 @@ impl WritingApp {
         let theme = self.theme;
         let index = self.present_index.min(total.saturating_sub(1));
         let now = ctx.input(|i| i.time);
-        if self.present_slide_shown != index {
-            self.present_slide_shown = index;
-            self.present_slide_since = now;
-        }
         let area = ui.available_rect_before_wrap();
         let bar_h = 64.0_f32;
         let bar_top = (area.max.y - bar_h).max(area.min.y + 200.0);
@@ -28863,19 +28873,16 @@ impl WritingApp {
             true,
         );
         if let Some(target) = target {
-            let per_slide = target / total.max(1) as f64;
-            let on_slide = if screenshot_deterministic() {
-                0.0
-            } else {
-                (now - self.present_slide_since).max(0.0).min(per_slide)
-            };
-            let left = (per_slide - on_slide).max(0.0).ceil() as u64;
+            // Slides are not even: this is the average, said as such, so it
+            // cannot disagree with the paused clock.
+            let average = target / total.max(1) as f64;
             self.presenter_text(
                 ui,
                 egui::pos2(rail, area.min.y + 112.0),
                 &format!(
-                    "of {} talk \u{00B7} {left} s left on this slide",
-                    Self::clock_text(target)
+                    "of {} talk \u{00B7} {} a slide on average",
+                    Self::clock_text(target),
+                    Self::clock_text(average.round())
                 ),
                 8.5,
                 theme.text_dim(),
@@ -28931,7 +28938,6 @@ impl WritingApp {
             self.present_paused = false;
             self.present_paused_at = None;
             self.present_paused_total = 0.0;
-            self.present_slide_since = now;
         }
         if controls
             .add_sized(
@@ -29134,7 +29140,7 @@ impl WritingApp {
                     let title = self
                         .present_sheet
                         .and_then(|i| self.sheets.get(i))
-                        .map(|s| Self::inferred_title(&s.content))
+                        .map(|s| Self::inferred_title(&Self::present_source(&s.content)))
                         .unwrap_or_default();
                     if !title.is_empty() {
                         ui.add_space(8.0);
@@ -35050,8 +35056,6 @@ mod tests {
             present_paused_at: None,
             present_paused_total: 0.0,
             present_black: false,
-            present_slide_shown: usize::MAX,
-            present_slide_since: 0.0,
             handout_notes: false,
             present_tab: PresentTab::default(),
             coolors_draft: String::new(),
@@ -36767,8 +36771,6 @@ mod tests {
             present_paused_at: None,
             present_paused_total: 0.0,
             present_black: false,
-            present_slide_shown: usize::MAX,
-            present_slide_since: 0.0,
             handout_notes: false,
             present_tab: PresentTab::default(),
             coolors_draft: String::new(),
@@ -41506,6 +41508,21 @@ mod tests {
 
     /// The variety decides which spelling is the odd one out, and the
     /// setting round-trips by name.
+    /// The console's `talk:` line is read for the target and never reaches
+    /// a slide or the notes; the sheet itself keeps it.
+    #[test]
+    fn presentation_consumes_the_talk_line() {
+        let content = "talk: 5:00\n# Opening\n\nSay this slowly.";
+        let source = WritingApp::present_source(content);
+        assert!(!source.to_lowercase().contains("talk:"));
+        assert!(source.contains("# Opening"));
+        assert!(content.contains("talk: 5:00"), "the sheet is untouched");
+        assert_eq!(WritingApp::present_source("# No meta\n"), "# No meta\n");
+        assert_eq!(WritingApp::parse_clock("5:00"), Some(300.0));
+        assert_eq!(WritingApp::parse_clock("1:05:30"), Some(3930.0));
+        assert_eq!(WritingApp::parse_clock("5"), None);
+    }
+
     #[test]
     fn dialect_changes_which_spellings_are_flagged() {
         use std::collections::BTreeSet;
