@@ -280,3 +280,7 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 5a | `src/app/{preview,export_ui,archive}.rs` | 1,850 | fmt, clippy, 315 tests |
 | 5b | `src/app/{images,import}.rs` | 865 | fmt, clippy, 315 tests |
 | 5c | `src/app/{storage,saveload}.rs` | 1,774 | fmt, clippy, 315 tests |
+| 5d | `src/app/{library,selection}.rs` | 2,064 | fmt, clippy, 315 tests |
+| 5e | `src/app/{conflicts,sync}.rs` | 769 | fmt, clippy, 315 tests |
+| 5f | `src/app/{grammar,history}.rs` | 978 | fmt, clippy, 315 tests |
+| 5g | `src/app/{editing,find}.rs` | 1,823 | fmt, clippy, 315 tests |
