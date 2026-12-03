@@ -39,6 +39,8 @@ mod model;
 
 mod theme;
 
+mod state;
+
 mod ui;
 
 #[cfg(target_arch = "wasm32")]
@@ -52,6 +54,7 @@ use model::sheet::{
     GroupPayload, GroupSort, GroupStyle, Section, Sheet, SidebarSelection, SmartFilter, Tombstone,
     GROUP_COLORS, GROUP_ICONS,
 };
+use state::window::WindowState;
 use theme::desktop::{desktop_theme, load_desktop_theme};
 use theme::{AppTheme, ResolvedTheme, ThemePalette};
 use ui::color::{
@@ -1065,71 +1068,6 @@ fn virtual_style_css(name: &str) -> Option<&'static str> {
 /// Names that can never be saved files: the default look plus the virtuals.
 fn is_reserved_style(name: &str) -> bool {
     name == "Built-in" || virtual_style_css(name).is_some()
-}
-
-/// Persisted main-window geometry: content size plus outer position.
-/// Lives in `window.json` next to `library.json` (never synced), so the
-/// app reopens where the user left it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct WindowState {
-    width: f32,
-    height: f32,
-    #[serde(default)]
-    x: Option<f32>,
-    #[serde(default)]
-    y: Option<f32>,
-    #[serde(default)]
-    maximized: bool,
-    /// Interface scale for this display. Lives with the window geometry
-    /// because it is a per-machine/display preference, not library data.
-    #[serde(default = "default_ui_scale")]
-    ui_scale: f32,
-    /// Multiplier applied to wheel/trackpad scrolling.
-    #[serde(default = "default_scroll_speed")]
-    scroll_speed: f32,
-}
-
-impl WindowState {
-    /// Inner size handed to the viewport builder. Width/height are stored
-    /// as logical points at `ui_scale`, but winit interprets the builder in
-    /// native-scale points, so the zoom is undone here. Without this, every
-    /// restart would open a window `ui_scale` times too small and each
-    /// restart would shrink it again.
-    fn builder_size(self) -> egui::Vec2 {
-        let z = sanitize_ui_scale(self.ui_scale);
-        egui::Vec2::new(self.width * z, self.height * z)
-    }
-
-    /// Outer position for the viewport builder, in the same native-scale
-    /// points as [`Self::builder_size`].
-    fn builder_pos(self) -> Option<egui::Vec2> {
-        let z = sanitize_ui_scale(self.ui_scale);
-        Some(egui::Vec2::new(self.x? * z, self.y? * z))
-    }
-
-    /// Validate loaded values: sizes must be finite (clamped to sane
-    /// bounds), positions must be finite or dropped. Returns `None` when
-    /// the size itself is unusable.
-    fn sanitized(mut self) -> Option<Self> {
-        if !self.width.is_finite() || !self.height.is_finite() {
-            return None;
-        }
-        self.width = self.width.clamp(400.0, 5000.0);
-        self.height = self.height.clamp(300.0, 5000.0);
-        self.ui_scale = sanitize_ui_scale(self.ui_scale);
-        self.scroll_speed = sanitize_scroll_speed(self.scroll_speed);
-        if let Some(x) = self.x {
-            if !x.is_finite() || x < -10000.0 || x > 10000.0 {
-                self.x = None;
-            }
-        }
-        if let Some(y) = self.y {
-            if !y.is_finite() || y < -10000.0 || y > 10000.0 {
-                self.y = None;
-            }
-        }
-        Some(self)
-    }
 }
 
 /// Last-written state of one iCloud/Drive mirror file, so unchanged saves
