@@ -259,3 +259,8 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | --- | --- | --- | --- |
 | 1a | `src/tests/mod.rs` | 9,733 | fmt, clippy, 315 tests, screenshot |
 | 1b | `src/tests/{library,editor,export,styles,preview,present,sync,prefs,proofing,ui}.rs` — fixtures stay in `mod.rs` | 8,846 redistributed | fmt, clippy, 315 tests ×3 |
+| 2a | `src/ui/color.rs` | 170 | fmt, clippy, 315 tests |
+| 2b | `src/model/sheet.rs` | 292 | fmt, clippy, 315 tests |
+| 2c | `src/theme/{mod,desktop}.rs` | 911 | fmt, clippy, 315 tests |
+| 2d | `src/state/window.rs` | 64 | fmt, clippy, 315 tests |
+| 2e | `src/state/workers.rs` | 310 | fmt, clippy, 315 tests |
