@@ -347,219 +347,239 @@ impl eframe::App for WritingApp {
                     }),
             )
             .show_animated_inside(ui, !self.zen_mode && !self.present_window_open, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let narrow_dashboard =
-                        self.dashboard_open() && ui.ctx().viewport_rect().width() < 1100.0;
-                    // Panes as one segmented control: each halves a toggle, so
-                    // both off is the editor-only view.
-                    // Painted at an exact 26 px, the same as the search
-                    // field: laid-out children settle at slightly different
-                    // heights, which showed up as a vertical misalignment.
-                    let seg_w = 2.0 + 3.0 * 46.0 + 2.0;
-                    let (seg_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(seg_w, 26.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(seg_rect, 7.0, self.theme.bg_sheets_header());
-                    let pane_mode = if !self.sheets_visible {
-                        2u8
-                    } else if !self.library_visible {
-                        1u8
-                    } else {
-                        0u8
-                    };
-                    for (i, (label, mode, tip)) in [
-                        ("Lib", 0u8, "Library and sheets"),
-                        ("Sheets", 1u8, "Sheets pane only"),
-                        ("Editor", 2u8, "Editor only"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let r = egui::Rect::from_min_size(
-                            seg_rect.min + egui::vec2(2.0 + i as f32 * 46.0, 2.0),
-                            egui::vec2(44.0, 22.0),
-                        );
-                        let active = pane_mode == mode;
-                        if active {
-                            ui.painter().rect_filled(r, 5.0, self.theme.card_hover());
-                        }
-                        let resp =
-                            ui.interact(r, ui.id().with(("pane-mode", mode)), egui::Sense::click());
-                        ui.painter().text(
-                            r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            label,
-                            FontId::proportional(10.5),
+                // One fixed-height band, every item centred in it: a plain
+                // `horizontal` aligns to the top (the right-hand group then
+                // centres in the full height and sits lower), which left the
+                // pane toggle and search a few pixels high.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let narrow_dashboard =
+                            self.dashboard_open() && ui.ctx().viewport_rect().width() < 1100.0;
+                        // Panes as one segmented control: each halves a toggle, so
+                        // both off is the editor-only view.
+                        // Painted at an exact 26 px, the same as the search
+                        // field, inside the 28 px band so both centre on the
+                        // same line as the right-hand buttons.
+                        let seg_w = 2.0 + 3.0 * 46.0 + 2.0;
+                        let (seg_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(seg_w, 26.0), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(seg_rect, 7.0, self.theme.bg_sheets_header());
+                        let pane_mode = if !self.sheets_visible {
+                            2u8
+                        } else if !self.library_visible {
+                            1u8
+                        } else {
+                            0u8
+                        };
+                        for (i, (label, mode, tip)) in [
+                            ("Lib", 0u8, "Library and sheets"),
+                            ("Sheets", 1u8, "Sheets pane only"),
+                            ("Editor", 2u8, "Editor only"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let r = egui::Rect::from_min_size(
+                                seg_rect.min + egui::vec2(2.0 + i as f32 * 46.0, 2.0),
+                                egui::vec2(44.0, 22.0),
+                            );
+                            let active = pane_mode == mode;
                             if active {
+                                ui.painter().rect_filled(r, 5.0, self.theme.card_hover());
+                            }
+                            let resp = ui.interact(
+                                r,
+                                ui.id().with(("pane-mode", mode)),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().text(
+                                r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                label,
+                                FontId::proportional(10.5),
+                                if active {
+                                    self.theme.text_bright()
+                                } else {
+                                    self.theme.text_dim()
+                                },
+                            );
+                            if resp.on_hover_text(tip).clicked() {
+                                if narrow_dashboard {
+                                    self.close_dashboard();
+                                }
+                                match mode {
+                                    0 => {
+                                        self.library_visible = true;
+                                        self.sheets_visible = true;
+                                    }
+                                    1 => {
+                                        self.library_visible = false;
+                                        self.sheets_visible = true;
+                                    }
+                                    _ => {
+                                        self.library_visible = false;
+                                        self.sheets_visible = false;
+                                    }
+                                }
+                                self.save_library();
+                            }
+                        }
+                        // One search: the command palette behind a field-shaped
+                        // button, so it reads as search without being a second
+                        // focus trap.
+                        let search_w = (ui.available_width() * 0.36).clamp(180.0, 340.0);
+                        let (search_rect, search_resp) = ui
+                            .allocate_exact_size(egui::vec2(search_w, 26.0), egui::Sense::click());
+                        let search_lit = search_resp.hovered();
+                        ui.painter()
+                            .rect_filled(search_rect, 6.0, self.theme.bg_sheets_header());
+                        ui.painter().text(
+                            egui::pos2(search_rect.left() + 9.0, search_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{}  Search", icon::MAGNIFYING_GLASS),
+                            FontId::proportional(11.0),
+                            if search_lit {
                                 self.theme.text_bright()
                             } else {
-                                self.theme.text_dim()
+                                self.theme.text_faint()
                             },
                         );
-                        if resp.on_hover_text(tip).clicked() {
-                            if narrow_dashboard {
-                                self.close_dashboard();
-                            }
-                            match mode {
-                                0 => {
-                                    self.library_visible = true;
-                                    self.sheets_visible = true;
-                                }
-                                1 => {
-                                    self.library_visible = false;
-                                    self.sheets_visible = true;
-                                }
-                                _ => {
-                                    self.library_visible = false;
-                                    self.sheets_visible = false;
-                                }
-                            }
-                            self.save_library();
+                        ui.painter().text(
+                            egui::pos2(search_rect.right() - 8.0, search_rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            Self::shortcut_label(
+                                ui.ctx(),
+                                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                egui::Key::P,
+                            ),
+                            FontId::proportional(9.5),
+                            self.theme.text_faint(),
+                        );
+                        if search_resp.clicked() || key_search {
+                            self.search_open = true;
+                            self.search_focus = true;
                         }
-                    }
-                    // One search: the command palette behind a field-shaped
-                    // button, so it reads as search without being a second
-                    // focus trap.
-                    let search_w = (ui.available_width() * 0.36).clamp(180.0, 340.0);
-                    let (search_rect, search_resp) =
-                        ui.allocate_exact_size(egui::vec2(search_w, 26.0), egui::Sense::click());
-                    let search_lit = search_resp.hovered();
-                    ui.painter()
-                        .rect_filled(search_rect, 6.0, self.theme.bg_sheets_header());
-                    ui.painter().text(
-                        egui::pos2(search_rect.left() + 9.0, search_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        format!("{}  Search", icon::MAGNIFYING_GLASS),
-                        FontId::proportional(11.0),
-                        if search_lit {
-                            self.theme.text_bright()
-                        } else {
-                            self.theme.text_faint()
-                        },
-                    );
-                    ui.painter().text(
-                        egui::pos2(search_rect.right() - 8.0, search_rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        Self::shortcut_label(
-                            ui.ctx(),
-                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                            egui::Key::P,
-                        ),
-                        FontId::proportional(9.5),
-                        self.theme.text_faint(),
-                    );
-                    if search_resp.clicked() || key_search {
-                        self.search_open = true;
-                        self.search_focus = true;
-                    }
-                    if key_new {
-                        self.create_sheet();
-                    }
-                    if key_settings {
-                        self.settings_open = !self.settings_open;
-                    }
-                    if key_goals {
-                        if self.goals_visible {
-                            self.close_dashboard();
-                        } else {
-                            self.open_dashboard_overview();
+                        if key_new {
+                            self.create_sheet();
                         }
-                    }
-                    if key_export {
-                        self.show_export_popover = !self.show_export_popover;
-                    }
-                    if key_present {
-                        self.toggle_present();
-                    }
-                    // Named actions on the right; everything occasional folds
-                    // into one menu.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let gear = Self::header_button(ui, RichText::new(icon::GEAR).size(16.0))
-                            .on_hover_text(hint_cmd(ui.ctx(), "Settings", egui::Key::Comma));
-                        if matches!(self.update_state.status, UpdateStatus::Available { .. }) {
-                            ui.painter().circle_filled(
-                                gear.rect.right_top() + egui::vec2(-1.0, 1.0),
-                                4.0,
-                                Color32::from_rgb(220, 60, 60),
-                            );
-                        }
-                        if gear.clicked() {
+                        if key_settings {
                             self.settings_open = !self.settings_open;
                         }
-                        ui.menu_button(RichText::new(icon::DOTS_THREE).size(16.0), |ui| {
-                            if ui.button("New sheet").clicked() {
-                                self.create_sheet();
-                                ui.close();
-                            }
-                            if ui.button("Split editor").clicked() {
-                                self.toggle_split();
-                                ui.close();
-                            }
-                            let can_back = !self.nav_back.is_empty();
-                            if ui
-                                .add_enabled(can_back, egui::Button::new("Back"))
-                                .clicked()
-                            {
-                                self.navigate_back();
-                                ui.close();
-                            }
-                            let can_forward = !self.nav_forward.is_empty();
-                            if ui
-                                .add_enabled(can_forward, egui::Button::new("Forward"))
-                                .clicked()
-                            {
-                                self.navigate_forward();
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Sheet details").clicked() {
-                                if self.goals_visible {
-                                    self.close_dashboard();
-                                } else {
-                                    self.open_dashboard_overview();
-                                }
-                                ui.close();
-                            }
-                            let conflicts = self.conflict_pairs().len();
-                            if conflicts > 0
-                                && ui
-                                    .button(if conflicts == 1 {
-                                        "1 sync conflict…".to_string()
-                                    } else {
-                                        format!("{conflicts} sync conflicts…")
-                                    })
-                                    .clicked()
-                            {
-                                self.show_conflicts = true;
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Check for updates").clicked() {
-                                self.run_palette_command(ui.ctx(), PaletteCommand::CheckUpdates);
-                                ui.close();
-                            }
-                        });
-                        let present = ui
-                            .add(egui::Button::new(RichText::new("Present").size(10.5)))
-                            .on_hover_text(if self.present_window_open {
-                                "End presentation".to_string()
+                        if key_goals {
+                            if self.goals_visible {
+                                self.close_dashboard();
                             } else {
-                                hint_cmd(ui.ctx(), "Present", egui::Key::P)
-                            });
-                        if present.clicked() {
-                            self.toggle_present();
+                                self.open_dashboard_overview();
+                            }
                         }
-                        let export = ui
-                            .add(egui::Button::new(
-                                RichText::new(format!("Export  {}", icon::CARET_DOWN)).size(10.5),
-                            ))
-                            .on_hover_text(hint_cmd(ui.ctx(), "Share / export", egui::Key::E));
-                        if export.clicked() {
+                        if key_export {
                             self.show_export_popover = !self.show_export_popover;
                         }
-                    });
-                });
+                        if key_present {
+                            self.toggle_present();
+                        }
+                        // Named actions on the right; everything occasional folds
+                        // into one menu.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let gear =
+                                Self::header_button(ui, RichText::new(icon::GEAR).size(16.0))
+                                    .on_hover_text(hint_cmd(
+                                        ui.ctx(),
+                                        "Settings",
+                                        egui::Key::Comma,
+                                    ));
+                            if matches!(self.update_state.status, UpdateStatus::Available { .. }) {
+                                ui.painter().circle_filled(
+                                    gear.rect.right_top() + egui::vec2(-1.0, 1.0),
+                                    4.0,
+                                    Color32::from_rgb(220, 60, 60),
+                                );
+                            }
+                            if gear.clicked() {
+                                self.settings_open = !self.settings_open;
+                            }
+                            ui.menu_button(RichText::new(icon::DOTS_THREE).size(16.0), |ui| {
+                                if ui.button("New sheet").clicked() {
+                                    self.create_sheet();
+                                    ui.close();
+                                }
+                                if ui.button("Split editor").clicked() {
+                                    self.toggle_split();
+                                    ui.close();
+                                }
+                                let can_back = !self.nav_back.is_empty();
+                                if ui
+                                    .add_enabled(can_back, egui::Button::new("Back"))
+                                    .clicked()
+                                {
+                                    self.navigate_back();
+                                    ui.close();
+                                }
+                                let can_forward = !self.nav_forward.is_empty();
+                                if ui
+                                    .add_enabled(can_forward, egui::Button::new("Forward"))
+                                    .clicked()
+                                {
+                                    self.navigate_forward();
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Sheet details").clicked() {
+                                    if self.goals_visible {
+                                        self.close_dashboard();
+                                    } else {
+                                        self.open_dashboard_overview();
+                                    }
+                                    ui.close();
+                                }
+                                let conflicts = self.conflict_pairs().len();
+                                if conflicts > 0
+                                    && ui
+                                        .button(if conflicts == 1 {
+                                            "1 sync conflict…".to_string()
+                                        } else {
+                                            format!("{conflicts} sync conflicts…")
+                                        })
+                                        .clicked()
+                                {
+                                    self.show_conflicts = true;
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Check for updates").clicked() {
+                                    self.run_palette_command(
+                                        ui.ctx(),
+                                        PaletteCommand::CheckUpdates,
+                                    );
+                                    ui.close();
+                                }
+                            });
+                            let present = ui
+                                .add(egui::Button::new(RichText::new("Present").size(10.5)))
+                                .on_hover_text(if self.present_window_open {
+                                    "End presentation".to_string()
+                                } else {
+                                    hint_cmd(ui.ctx(), "Present", egui::Key::P)
+                                });
+                            if present.clicked() {
+                                self.toggle_present();
+                            }
+                            let export = ui
+                                .add(egui::Button::new(
+                                    RichText::new(format!("Export  {}", icon::CARET_DOWN))
+                                        .size(10.5),
+                                ))
+                                .on_hover_text(hint_cmd(ui.ctx(), "Share / export", egui::Key::E));
+                            if export.clicked() {
+                                self.show_export_popover = !self.show_export_popover;
+                            }
+                        });
+                    },
+                );
             });
 
         if key_sidebars {
