@@ -24900,7 +24900,7 @@ blockquote {
             .frame(self.modal_frame())
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                self.modal_top_bar(ui, "Settings", &mut close);
+                self.modal_top_bar(ui, "Settings", &mut close, size.x - 8.0);
                 // Roomier modal type: everything without an explicit size
                 // inherits this instead of the default body text.
                 ui.style_mut().override_font_id =
@@ -24983,6 +24983,10 @@ blockquote {
                     // Right content: the selected tab, scrollable.
                     ui.vertical(|ui| {
                         ui.set_max_width(body_max);
+                        // Force the column, not just cap it: a ScrollArea's
+                        // outer width otherwise takes the window's full
+                        // width and pushes the dialog wide.
+                        ui.set_width(body_max);
                         if narrow {
                             ui.set_min_width(body_max);
                         } else {
@@ -25776,6 +25780,7 @@ blockquote {
                         });
                     });
                 });
+                self.modal_bar_finish(ui, "Settings", &mut close);
             });
         if !open || close {
             self.settings_open = false;
@@ -26007,52 +26012,55 @@ blockquote {
     }
 
     /// Custom title bar: window dots, title, and close button.
-    fn modal_top_bar(&self, ui: &mut egui::Ui, title: &str, close: &mut bool) {
-        // Fill the dialog: a frame sizes to its content, so the title row
-        // must claim the width or it stops short of the right edge.
-        let width = (ui.available_width() - 32.0).max(0.0);
-        egui::Frame::new()
-            .fill(self.theme.bg_panel())
-            .inner_margin(egui::Margin {
-                left: 18,
-                right: 14,
-                top: 9,
-                bottom: 9,
-            })
-            .show(ui, |ui| {
-                ui.set_min_width(width);
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new(title)
-                            .size(14.0)
-                            .strong()
-                            .color(self.theme.text_bright()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(icon::X)
-                                        .size(14.0)
-                                        .color(self.theme.text_faint()),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            *close = true;
-                        }
-                    });
-                });
-            });
-        let rect = ui.available_rect_before_wrap();
+    fn modal_top_bar(&self, ui: &mut egui::Ui, _title: &str, _close: &mut bool, _width: f32) {
+        ui.add_space(40.0);
+    }
+
+    /// Paint the title bar across the dialog's final width. Run at the end of
+    /// the body, when the auto-sized window's real width is known.
+    fn modal_bar_finish(&self, ui: &mut egui::Ui, title: &str, close: &mut bool) {
+        let top = ui.max_rect().top();
+        let right = ui.min_rect().right().max(ui.max_rect().right());
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), top),
+            egui::pos2(right, top + 40.0),
+        );
+        ui.painter().rect_filled(rect, 0.0, self.theme.bg_panel());
+        ui.painter().text(
+            egui::pos2(rect.left() + 24.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(14.0),
+            self.theme.text_bright(),
+        );
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 24.0, rect.center().y),
+            egui::vec2(28.0, 28.0),
+        );
+        let resp = ui.interact(
+            close_rect,
+            ui.id().with("modal-close"),
+            egui::Sense::click(),
+        );
+        ui.painter().text(
+            close_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon::X,
+            FontId::proportional(14.0),
+            if resp.hovered() {
+                self.theme.text_bright()
+            } else {
+                self.theme.text_faint()
+            },
+        );
+        if resp.clicked() {
+            *close = true;
+        }
         ui.painter().hline(
             rect.x_range(),
-            rect.top(),
+            rect.bottom(),
             egui::Stroke::new(1.0, self.theme.bg_sheets_header()),
         );
-        ui.add_space(1.0);
     }
 
     /// One styled row in the export style list.
@@ -26252,7 +26260,7 @@ blockquote {
             .frame(self.modal_frame())
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                self.modal_top_bar(ui, "Export", &mut close);
+                self.modal_top_bar(ui, "Export", &mut close, size.x - 8.0);
                 egui::Frame::new()
                     .inner_margin(egui::Margin {
                         left: 32,
@@ -26838,6 +26846,7 @@ blockquote {
                             do_import_archive = true;
                         }
                     }
+                self.modal_bar_finish(ui, "Export", &mut close);
             });
         if close {
             self.show_export_popover = false;
