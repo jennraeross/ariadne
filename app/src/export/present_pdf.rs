@@ -1,8 +1,8 @@
 //! PDF export of a presentation: one page per slide, in the chosen aspect.
 
 use crate::{
-    pdf_family_for, Block, ElStyle, ExportAlign, ExportTheme, ImageStore, PdfBlock, PdfFamily,
-    PdfImage, PdfPlaced, PdfPlacedImage, PresentAspect, SlideLayout, WritingApp,
+    pdf_family_for, Block, ExportAlign, PdfBlock, PdfFamily, PdfImage, PdfPlaced, PdfPlacedImage,
+    PresentAspect, SlideLayout, WritingApp,
 };
 
 impl WritingApp {

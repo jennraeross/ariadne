@@ -2,9 +2,8 @@
 //! subsetting, and the krilla renderer (with the legacy one as a fallback).
 
 use crate::{
-    Block, ElStyle, EmbeddedFont, ExportAlign, ExportFormat, ExportTheme, ImageStore, PdfBlock,
-    PdfFamily, PdfFontPlan, PdfFontWidths, PdfImage, PdfItem, PdfLine, PdfMetrics, PdfPlaced,
-    PdfPlacedImage, Sheet, WritingApp,
+    Block, ElStyle, EmbeddedFont, ExportAlign, ExportTheme, PdfBlock, PdfFamily, PdfFontPlan,
+    PdfFontWidths, PdfImage, PdfLine, PdfMetrics, PdfPlaced, PdfPlacedImage, WritingApp,
 };
 
 impl WritingApp {

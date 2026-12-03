@@ -1,6 +1,6 @@
 //! HTML export: escaping, inline spans, and one fragment per block.
 
-use crate::{Block, ExportAlign, ExportFormat, ExportTheme, ImageStore, Span, WritingApp};
+use crate::{Block, ExportAlign, ExportTheme, ImageStore, Span, WritingApp};
 
 impl WritingApp {
     pub(crate) fn escape_html(s: &str) -> String {

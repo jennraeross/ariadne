@@ -1,6 +1,6 @@
 //! RTF export: escapes, coloured spans, and embedded images.
 
-use crate::{Block, ElStyle, ExportAlign, ExportTheme, ImageStore, Span, WritingApp};
+use crate::{Block, ElStyle, ExportAlign, ExportTheme, Span, WritingApp};
 
 impl WritingApp {
     pub(crate) fn spans_rtf(spans: &[Span], link_cf: Option<usize>) -> String {

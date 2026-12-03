@@ -4,6 +4,7 @@
 pub(crate) mod html;
 pub(crate) mod markdown;
 pub(crate) mod pdf;
+pub(crate) mod pptx;
 pub(crate) mod present_pdf;
 pub(crate) mod rtf;
 pub(crate) mod styles;
