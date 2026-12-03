@@ -9,3 +9,4 @@ pub(crate) mod pptx;
 pub(crate) mod present_pdf;
 pub(crate) mod rtf;
 pub(crate) mod styles;
+pub(crate) mod worker;
