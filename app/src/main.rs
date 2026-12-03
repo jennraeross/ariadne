@@ -128,6 +128,18 @@ fn main_native() -> eframe::Result<()> {
             viewport = viewport.with_position([pos.x, pos.y]);
         }
     }
+    // Docs/screenshot hook: pin the window size for a capture, since the
+    // compositor otherwise decides the tile.
+    if let Ok(sz) = std::env::var("ARIADNE_SCREENSHOT_SIZE") {
+        if let Some((w, h)) = sz.split_once('x') {
+            if let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
+                viewport = viewport
+                    .with_inner_size([w, h])
+                    .with_maximized(false)
+                    .with_position([40.0, 40.0]);
+            }
+        }
+    }
     let options = eframe::NativeOptions {
         viewport,
         // Ariadne's own `window.json` owns geometry and the interface
@@ -24846,9 +24858,15 @@ blockquote {
         let families = self.system_font_families();
         let mut close = false;
         let screen = ctx.viewport_rect();
+        // Breakpoints from the design: the rail narrows below 980 and
+        // becomes a tab strip below 760. The dialog itself never touches
+        // the window edge.
+        let narrow = screen.width() < 760.0;
+        let mid = screen.width() < 980.0;
+        let rail_w = if mid { 168.0 } else { 200.0 };
         let size = Vec2::new(
-            (screen.width() - 60.0).clamp(720.0, 900.0),
-            (screen.height() - 60.0).clamp(560.0, 760.0),
+            (screen.width() - 48.0).min(760.0).max(420.0),
+            (screen.height() - 96.0).clamp(420.0, 780.0),
         );
         egui::Window::new("Settings")
             .id(egui::Id::new("settings_modal"))
@@ -24866,8 +24884,37 @@ blockquote {
                 // inherits this instead of the default body text.
                 ui.style_mut().override_font_id =
                     Some(egui::FontId::proportional(15.0));
-                let content_h = (size.y - 48.0 - 56.0).max(300.0);
+                let content_h =
+                    (size.y - 48.0 - 56.0 - if narrow { 40.0 } else { 0.0 }).max(300.0);
+                if narrow {
+                    // The rail becomes the same tabs in a row, daily first,
+                    // divider before the occasional ones.
+                    ui.horizontal_wrapped(|ui| {
+                        for tab in [
+                            SettingsTab::Appearance,
+                            SettingsTab::Editor,
+                            SettingsTab::Checking,
+                            SettingsTab::Sync,
+                            SettingsTab::Updates,
+                        ] {
+                            if tab == SettingsTab::Sync {
+                                ui.separator();
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.settings_tab == tab,
+                                    RichText::new(tab.title()).size(10.0),
+                                )
+                                .clicked()
+                            {
+                                self.settings_tab = tab;
+                            }
+                        }
+                    });
+                    ui.separator();
+                }
                 ui.horizontal(|ui| {
+                    if !narrow {
                     egui::Frame::new()
                         .fill(self.theme.bg_sidebar())
                         .inner_margin(egui::Margin {
@@ -24877,7 +24924,7 @@ blockquote {
                             bottom: 12,
                         })
                         .show(ui, |ui| {
-                            ui.set_width(192.0);
+                            ui.set_width(rail_w);
                             ui.set_height(content_h);
                             ui.vertical(|ui| {
                             ui.label(
@@ -24905,9 +24952,17 @@ blockquote {
                             });
                         });
                     ui.separator();
+                    }
                     // Right content: the selected tab, scrollable.
                     ui.vertical(|ui| {
-                        ui.set_min_width(440.0);
+                        if narrow {
+                            ui.set_min_width(ui.available_width());
+                        } else {
+                            ui.set_min_width(440.0);
+                        }
+                        // The rail used to be what held the dialog open; on
+                        // the tab strip the content has to state its height.
+                        ui.set_min_height(content_h);
                         let (title, subtitle) = match self.settings_tab {
                             SettingsTab::Appearance => (
                                 "Appearance",
@@ -25136,11 +25191,16 @@ blockquote {
 
                 Self::dashboard_section(ui, self.theme, "EXPORT");
                 Self::dashboard_card(ui, self.theme, |ui| {
+                    // The card fills the pane, so its fields do too; at the
+                    // narrow width the form is one full-width column.
+                    let field_w = ui.available_width();
+                    ui.set_min_width(field_w);
                     ui.label(RichText::new("Author").small().color(self.theme.text_dim()));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.export_author)
-                                .hint_text("Name written into EPUB metadata"),
+                                .hint_text("Name written into EPUB metadata")
+                                .desired_width(field_w),
                         )
                         .changed()
                     {
@@ -25155,7 +25215,8 @@ blockquote {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.export_language)
-                                .hint_text("BCP 47, e.g. en, en-GB, de"),
+                                .hint_text("BCP 47, e.g. en, en-GB, de")
+                                .desired_width(field_w),
                         )
                         .changed()
                     {
@@ -25175,7 +25236,7 @@ blockquote {
                         .unwrap_or_else(|| "None".to_string());
                     egui::ComboBox::from_id_salt("epub cover")
                         .selected_text(current)
-                        .width(170.0)
+                        .width(field_w)
                         .show_ui(ui, |ui| {
                             if ui
                                 .selectable_label(self.export_cover.is_none(), "None")
@@ -25643,6 +25704,18 @@ blockquote {
                         ui.add_space(6.0);
                         ui.separator();
                         ui.horizontal(|ui| {
+                            if narrow
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Cancel").size(10.5),
+                                        )
+                                        .min_size(Vec2::new(90.0, 26.0)),
+                                    )
+                                    .clicked()
+                            {
+                                close = true;
+                            }
                             ui.label(
                                 RichText::new("Changes save automatically")
                                     .size(10.0)
@@ -25655,12 +25728,12 @@ blockquote {
                                         .add(
                                             egui::Button::new(
                                                 RichText::new("Done")
-                                                    .size(12.0)
+                                                    .size(11.0)
                                                     .strong()
                                                     .color(Color32::WHITE),
                                             )
                                             .fill(self.theme.accent())
-                                            .min_size(Vec2::new(122.0, 36.0)),
+                                            .min_size(Vec2::new(80.0, 26.0)),
                                         )
                                         .clicked()
                                     {
@@ -26118,9 +26191,14 @@ blockquote {
             })
             .unwrap_or_default();
         let screen = ctx.viewport_rect();
+        // Below 980 the style rail becomes a dropdown; below 860 the
+        // preview goes and the grid is centred. The popover itself keeps
+        // clear of the window edges.
+        let narrow = screen.width() < 980.0;
+        let tight = screen.width() < 860.0;
         let size = Vec2::new(
-            (screen.width() - 60.0).clamp(720.0, 900.0),
-            (screen.height() - 60.0).clamp(520.0, 640.0),
+            (screen.width() - 40.0).clamp(660.0, 760.0),
+            (screen.height() - 40.0).clamp(380.0, 640.0),
         );
         egui::Window::new("Export")
             .id(egui::Id::new("export_modal"))
@@ -26163,6 +26241,187 @@ blockquote {
                         ui.separator();
                         ui.add_space(12.0);
                         let body_h = (size.y - 250.0).max(290.0);
+                        if narrow {
+                            let block_w = 528.0;
+                            let body_max = (size.y - 170.0).max(160.0);
+                            ScrollArea::vertical()
+                                .max_height(body_max)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if tight {
+                                            ui.add_space(
+                                                ((ui.available_width() - block_w) * 0.5)
+                                                    .max(0.0),
+                                            );
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.set_width(block_w);
+                                            Self::dashboard_section(
+                                                ui,
+                                                self.theme,
+                                                "STYLE",
+                                            );
+                                            let mut chosen: Option<String> = None;
+                                            egui::ComboBox::from_id_salt(
+                                                "export style narrow",
+                                            )
+                                            .selected_text(self.export_css_name.clone())
+                                            .width(block_w)
+                                            .show_ui(ui, |ui| {
+                                                for name in &styles {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.export_css_name == *name,
+                                                            name,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        chosen = Some(name.clone());
+                                                    }
+                                                }
+                                                ui.separator();
+                                                if ui.button("New style…").clicked() {
+                                                    do_new_style = true;
+                                                    ui.close();
+                                                }
+                                                if ui
+                                                    .button("Edit this style…")
+                                                    .clicked()
+                                                {
+                                                    do_edit_style = true;
+                                                    ui.close();
+                                                }
+                                                if ui
+                                                    .button("Import a .css style…")
+                                                    .clicked()
+                                                {
+                                                    do_import_style = true;
+                                                    ui.close();
+                                                }
+                                                if ui.button("Attach a font…").clicked() {
+                                                    do_attach_font = true;
+                                                    ui.close();
+                                                }
+                                            });
+                                            if let Some(name) = chosen {
+                                                apply_style = Some(name);
+                                            }
+                                            ui.add_space(10.0);
+                                            Self::dashboard_section(
+                                                ui,
+                                                self.theme,
+                                                "FORMAT",
+                                            );
+                                            for row in
+                                                ExportFormat::grid_order().chunks(3)
+                                            {
+                                                ui.horizontal(|ui| {
+                                                    for &fmt in row {
+                                                        if self.export_format_card(
+                                                            ui,
+                                                            fmt,
+                                                            self.export_format == fmt,
+                                                        ) {
+                                                            apply_format = Some(fmt);
+                                                        }
+                                                        ui.add_space(12.0);
+                                                    }
+                                                });
+                                                ui.add_space(8.0);
+                                            }
+                                            ui.horizontal(|ui| {
+                                                ui.checkbox(
+                                                    &mut self.handout_notes,
+                                                    RichText::new(
+                                                        "Handout notes  ·  include speaker notes",
+                                                    )
+                                                    .size(10.5),
+                                                );
+                                            });
+                                            if !tight {
+                                                ui.add_space(10.0);
+                                                Self::dashboard_section(
+                                                    ui,
+                                                    self.theme,
+                                                    "PREVIEW",
+                                                );
+                                                egui::Frame::new()
+                                                    .fill(self.theme.bg_sheets())
+                                                    .stroke(egui::Stroke::new(
+                                                        1.0,
+                                                        self.theme.bg_sheets_header(),
+                                                    ))
+                                                    .corner_radius(10.0)
+                                                    .inner_margin(egui::Margin::symmetric(
+                                                        14, 12,
+                                                    ))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            egui::Frame::new()
+                                                                .fill(Color32::WHITE)
+                                                                .corner_radius(4.0)
+                                                                .inner_margin(
+                                                                    egui::Margin::symmetric(
+                                                                        9, 9,
+                                                                    ),
+                                                                )
+                                                                .show(ui, |ui| {
+                                                                    ui.set_width(118.0);
+                                                                    ui.vertical(|ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                &preview_title,
+                                                                            )
+                                                                            .font(FontId::new(
+                                                                                preview_title_size,
+                                                                                preview_title_family.clone(),
+                                                                            ))
+                                                                            .color(Color32::from_rgb(45, 42, 38)),
+                                                                        );
+                                                                        for width in
+                                                                            [104.0, 88.0, 112.0]
+                                                                        {
+                                                                            let (rect, _) = ui.allocate_exact_size(
+                                                                                Vec2::new(width, 3.0),
+                                                                                egui::Sense::hover(),
+                                                                            );
+                                                                            ui.painter().rect_filled(
+                                                                                rect,
+                                                                                2.0,
+                                                                                Color32::from_rgb(217, 208, 194),
+                                                                            );
+                                                                            ui.add_space(4.0);
+                                                                        }
+                                                                    });
+                                                                });
+                                                            ui.add_space(14.0);
+                                                            ui.vertical(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "{}  ·  {}",
+                                                                        self.export_css_name,
+                                                                        self.export_format.short_label()
+                                                                    ))
+                                                                    .size(11.0)
+                                                                    .strong()
+                                                                    .color(self.theme.text_bright()),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        "Preview opens a separate window with every page.",
+                                                                    )
+                                                                    .size(9.5)
+                                                                    .color(self.theme.text_faint()),
+                                                                );
+                                                            });
+                                                        });
+                                                    });
+                                            }
+                                        });
+                                    });
+                                });
+                        } else {
                         ui.horizontal(|ui| {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(214.0, body_h),
@@ -26427,16 +26686,21 @@ blockquote {
                                 },
                             );
                         });
+                        }
                         ui.add_space(6.0);
                         ui.separator();
                         ui.horizontal(|ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}  Share project archive (.zip)",
-                                            icon::ARCHIVE
-                                        ))
+                                        RichText::new(if narrow {
+                                            format!("{}  Share", icon::ARCHIVE)
+                                        } else {
+                                            format!(
+                                                "{}  Share project archive (.zip)",
+                                                icon::ARCHIVE
+                                            )
+                                        })
                                         .size(10.5)
                                         .color(self.theme.accent()),
                                     )
@@ -26454,41 +26718,43 @@ blockquote {
                                             can_act,
                                             egui::Button::new(
                                                 RichText::new("Save to file")
-                                                    .size(11.5)
+                                                    .size(10.5)
                                                     .strong()
                                                     .color(Color32::WHITE),
                                             )
                                             .fill(self.theme.accent())
-                                            .min_size(Vec2::new(142.0, 36.0)),
+                                            .min_size(Vec2::new(100.0, 26.0)),
                                         )
                                         .clicked()
                                     {
                                         do_save = true;
                                     }
-                                    ui.add_space(6.0);
-                                    if ui
-                                        .add_enabled(
-                                            can_act,
-                                            egui::Button::new(
-                                                RichText::new("Preview").size(11.5),
+                                    if !tight {
+                                        ui.add_space(6.0);
+                                        if ui
+                                            .add_enabled(
+                                                can_act,
+                                                egui::Button::new(
+                                                    RichText::new("Preview").size(10.5),
+                                                )
+                                                .fill(self.theme.card_selected())
+                                                .stroke(egui::Stroke::new(
+                                                    1.0,
+                                                    self.theme.bg_sheets_header(),
+                                                ))
+                                                .min_size(Vec2::new(72.0, 26.0)),
                                             )
-                                            .fill(self.theme.card_selected())
-                                            .stroke(egui::Stroke::new(
-                                                1.0,
-                                                self.theme.bg_sheets_header(),
-                                            ))
-                                            .min_size(Vec2::new(90.0, 36.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        do_preview = true;
+                                            .clicked()
+                                        {
+                                            do_preview = true;
+                                        }
                                     }
                                     ui.add_space(6.0);
                                     if ui
                                         .add_enabled(
                                             can_act,
                                             egui::Button::new(
-                                                RichText::new("Open").size(11.0),
+                                                RichText::new("Open").size(10.5),
                                             )
                                             .frame(false),
                                         )
@@ -35179,6 +35445,10 @@ mod tests {
         harness.state_mut().settings_tab = SettingsTab::Appearance;
         harness.run();
         wait_for_label(&mut harness, "125%");
+        // The dialog scrolls, and at this height the interface card sits
+        // below the fold: bring it into view before clicking it.
+        harness.get_by_label("125%").scroll_to_me();
+        harness.run();
         harness.get_by_label("125%").click();
         harness.run();
         assert!((harness.state().ui_scale - 1.25).abs() < 0.001);
