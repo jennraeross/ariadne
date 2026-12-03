@@ -244,3 +244,8 @@ resetting, and settings survive upgrades through migrations.
   LaTeX, RTF, PDF) when the setting is on; sheets keep straight quotes and
   Markdown export bypasses it. Inline code and link destinations are
   skipped, and the marks follow the export language (`craft-text::quotes`).
+- 2026-12-02: find and replace gained whole-word and regular-expression
+  toggles (`craft-text`'s linear-time matcher). Replace expands `$1`/
+  `${name}` groups with an expression; plain searches stay literal, so `^`
+  is just a character. A bad pattern says "Bad pattern" instead of "No
+  matches".

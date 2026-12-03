@@ -48,7 +48,7 @@ craft-image-codecs = { version = "0.1", git = "https://github.com/storytold/craf
 # Equations: LaTeX to an OMML tree (Word) and MathML (HTML/EPUB).
 craft-math = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc" }
 # Hyphenation points for PDF line breaking (bundled English patterns).
-craft-text = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc", default-features = false, features = ["hyphen"] }
+craft-text = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc", default-features = false, features = ["hyphen", "find"] }
 # Spelling and grammar for languages other than English (installed
 # Hunspell dictionaries; English stays on Harper).
 craft-proof = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc" }

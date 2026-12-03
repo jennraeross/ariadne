@@ -2052,6 +2052,8 @@ source = "git+https://github.com/storytold/craft-libs?rev=39c7c75c52aca67716e5b4
 dependencies = [
  "hypher",
  "miniz_oxide 0.8.9",
+ "regex",
+ "regex-syntax",
  "serde",
  "unicode-general-category",
 ]

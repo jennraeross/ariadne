@@ -2523,6 +2523,10 @@ struct WritingApp {
     /// Session-only, cleared on close.
     find_undo: Option<FindUndo>,
     find_case: bool,
+    /// Whole-word matching in the find bar (session).
+    find_whole_word: bool,
+    /// Treat the find text as a regular expression (session).
+    find_regex: bool,
     find_index: usize,
     find_matches: Vec<(usize, usize)>,
     find_scroll: bool,
@@ -2955,6 +2959,10 @@ struct CachedLint {
     hash: u64,
     issues: Vec<grammar::Issue>,
 }
+
+/// Most matches the find bar shows for one sheet; a one-letter search on a
+/// huge sheet must not build a list per frame.
+const FIND_MATCH_LIMIT: usize = 10_000;
 
 /// How long after the last keystroke a re-lint waits: squiggles lag
 /// typing instead of flickering mid-word, and big pastes settle before
@@ -4555,6 +4563,8 @@ impl WritingApp {
             find_replace: String::new(),
             find_undo: None,
             find_case: false,
+            find_whole_word: false,
+            find_regex: false,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -18715,6 +18725,8 @@ blockquote {
             find_replace: String::new(),
             find_undo: None,
             find_case: false,
+            find_whole_word: false,
+            find_regex: false,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -22944,33 +22956,57 @@ blockquote {
     /// Char-offset ranges of `query` in `content`, non-overlapping.
     /// Case-insensitive unless `case` is set (per-char folding keeps
     /// indices aligned with the source text).
+    fn find_options(case: bool, whole_word: bool, regex: bool) -> craft_text::find::FindOptions {
+        craft_text::find::FindOptions {
+            match_case: case,
+            whole_word,
+            prefix: false,
+            suffix: false,
+            ignore_punctuation: false,
+            ignore_space: false,
+            wildcards: false,
+            regex,
+            // Plain searches take every character literally (no `^` codes).
+            literal: !regex,
+        }
+    }
+
+    /// The plain search: substring, case as asked, no pattern syntax.
     fn find_matches(content: &str, query: &str, case: bool) -> Vec<(usize, usize)> {
+        Self::find_matches_with(content, query, &Self::find_options(case, false, false))
+            .unwrap_or_default()
+    }
+
+    /// Char ranges of every match, at most [`FIND_MATCH_LIMIT`]. The pattern is
+    /// craft-text's: whole words and linear-time regular expressions.
+    fn find_matches_with(
+        content: &str,
+        query: &str,
+        options: &craft_text::find::FindOptions,
+    ) -> Result<Vec<(usize, usize)>, craft_text::find::FindError> {
         if query.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let fold = |c: char| {
-            if case {
-                c
-            } else {
-                c.to_lowercase().next().unwrap_or(c)
-            }
-        };
-        let hay: Vec<char> = content.chars().map(fold).collect();
-        let needle: Vec<char> = query.chars().map(fold).collect();
-        if needle.is_empty() || needle.len() > hay.len() {
-            return Vec::new();
+        let pattern = craft_text::find::FindPattern::compile(query, options)?;
+        if pattern.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i + needle.len() <= hay.len() {
-            if hay[i..i + needle.len()] == needle[..] {
-                out.push((i, i + needle.len()));
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
-        out
+        Ok(pattern
+            .find_all(content, FIND_MATCH_LIMIT)
+            .into_iter()
+            .map(|r| (r.start, r.end))
+            .collect())
+    }
+
+    /// The find bar's options, from the toggles.
+    fn find_options_now(&self) -> craft_text::find::FindOptions {
+        Self::find_options(self.find_case, self.find_whole_word, self.find_regex)
+    }
+
+    /// Matches for the current query and toggles; a bad pattern finds nothing.
+    fn find_matches_now(&self, content: &str) -> Vec<(usize, usize)> {
+        Self::find_matches_with(content, &self.find_query, &self.find_options_now())
+            .unwrap_or_default()
     }
 
     /// Filled highlight rects for one char range, in screen space.
@@ -23123,15 +23159,60 @@ blockquote {
         replacement: &str,
         case: bool,
     ) -> (String, usize) {
-        let matches = Self::find_matches(content, query, case);
+        let options = Self::find_options(case, false, false);
+        Self::replace_matching(content, query, replacement, &options, None)
+    }
+
+    /// Replace the matches of `pattern` (all, or only the one at `only`),
+    /// expanding `$1`/`${name}` when the search is an expression. Char
+    /// ranges throughout, like the editor.
+    fn replace_matching(
+        content: &str,
+        query: &str,
+        replacement: &str,
+        options: &craft_text::find::FindOptions,
+        only: Option<usize>,
+    ) -> (String, usize) {
+        let Ok(pattern) = craft_text::find::FindPattern::compile(query, options) else {
+            return (content.to_string(), 0);
+        };
+        let matches = pattern.find_all(content, FIND_MATCH_LIMIT);
         if matches.is_empty() {
             return (content.to_string(), 0);
         }
-        let mut chars: Vec<char> = content.chars().collect();
-        for &(s, e) in matches.iter().rev() {
-            chars.splice(s..e, replacement.chars());
+        let pieces = craft_text::find::resolve_group_names(
+            craft_text::find::parse_replacement(replacement, options),
+            &|name| pattern.group_index(name),
+        );
+        let chars: Vec<char> = content.chars().collect();
+        let mut out = String::with_capacity(content.len());
+        let mut at = 0usize;
+        let mut done = 0usize;
+        for (i, found) in matches.iter().enumerate() {
+            out.extend(chars[at..found.start].iter());
+            if only.is_none_or(|wanted| wanted == i) {
+                let text: String = chars[found.start..found.end].iter().collect();
+                let groups = pattern.groups(content, found.clone());
+                out.push_str(&craft_text::find::expand_replacement(
+                    &pieces,
+                    &text,
+                    &|n| {
+                        groups
+                            .get(n)
+                            .cloned()
+                            .flatten()
+                            .map(|r| chars[r.start..r.end].iter().collect())
+                    },
+                    "",
+                ));
+                done += 1;
+            } else {
+                out.extend(chars[found.start..found.end].iter());
+            }
+            at = found.end;
         }
-        (chars.into_iter().collect(), matches.len())
+        out.extend(chars[at..].iter());
+        (out, done)
     }
 
     /// Select a find hit in the editor; the editor scrolls to it on paint.
@@ -23173,31 +23254,36 @@ blockquote {
     fn do_find_replace(&mut self, ctx: &egui::Context, sel: usize, all: bool) {
         let query = self.find_query.clone();
         let replacement = self.find_replace.clone();
-        let case = self.find_case;
+        let options = self.find_options_now();
         let count = {
             let Some(sheet) = self.sheets.get_mut(sel) else {
                 return;
             };
-            let matches = Self::find_matches(&sheet.content, &query, case);
+            let matches =
+                Self::find_matches_with(&sheet.content, &query, &options).unwrap_or_default();
             if matches.is_empty() {
                 return;
             }
             let before = sheet.content.clone();
-            let (count, next);
-            if all {
-                let (merged, n) = Self::replace_all_in(&sheet.content, &query, &replacement, case);
-                sheet.content = merged;
-                count = n;
-                next = 0;
+            let only = if all {
+                None
             } else {
-                let idx = self.find_index.min(matches.len() - 1);
-                let (merged, at) =
-                    Self::apply_replace_at(&sheet.content, &matches, idx, &replacement);
-                sheet.content = merged;
-                count = 1;
-                // The next match slides into this slot.
-                next = at;
+                Some(self.find_index.min(matches.len() - 1))
+            };
+            let (count, next);
+            let (merged, n) =
+                Self::replace_matching(&sheet.content, &query, &replacement, &options, only);
+            if n == 0 {
+                return;
             }
+            sheet.content = merged;
+            count = n;
+            // The next match slides into this slot; "replace all" starts over.
+            next = if all {
+                0
+            } else {
+                self.find_index.min(matches.len() - 1)
+            };
             let after = sheet.content.clone();
             sheet.modified = SystemTime::now();
             self.find_undo = Some(FindUndo { sel, before, after });
@@ -23205,14 +23291,12 @@ blockquote {
             count
         };
         self.save_library();
-        self.find_matches = Self::find_matches(
+        self.find_matches = self.find_matches_now(
             &self
                 .sheets
                 .get(sel)
                 .map(|s| s.content.clone())
                 .unwrap_or_default(),
-            &self.find_query,
-            self.find_case,
         );
         if all {
             self.status = format!(
@@ -23247,14 +23331,12 @@ blockquote {
             sheet.modified = SystemTime::now();
         }
         self.save_library();
-        self.find_matches = Self::find_matches(
+        self.find_matches = self.find_matches_now(
             &self
                 .sheets
                 .get(sel)
                 .map(|s| s.content.clone())
                 .unwrap_or_default(),
-            &self.find_query,
-            self.find_case,
         );
         self.find_index = 0;
         self.select_find_match(ctx, sel);
@@ -23284,7 +23366,12 @@ blockquote {
             .get(sel)
             .map(|s| s.content.clone())
             .unwrap_or_default();
-        self.find_matches = Self::find_matches(&content, &self.find_query, self.find_case);
+        let (matches, bad_pattern) =
+            match Self::find_matches_with(&content, &self.find_query, &self.find_options_now()) {
+                Ok(m) => (m, false),
+                Err(_) => (Vec::new(), true),
+            };
+        self.find_matches = matches;
         let n = self.find_matches.len();
         if n > 0 {
             self.find_index = self.find_index.min(n - 1);
@@ -23344,12 +23431,18 @@ blockquote {
             }
             let count = if self.find_query.trim().is_empty() {
                 String::new()
+            } else if bad_pattern {
+                "Bad pattern".to_string()
             } else if n == 0 {
                 "No matches".to_string()
             } else {
                 format!("{} of {}", self.find_index + 1, n)
             };
-            ui.label(RichText::new(count).small().color(self.theme.text_dim()));
+            ui.label(RichText::new(count).small().color(if bad_pattern {
+                self.theme.accent()
+            } else {
+                self.theme.text_dim()
+            }));
             if ui
                 .add_enabled(
                     n > 0,
@@ -23377,6 +23470,24 @@ blockquote {
                 .clicked()
             {
                 self.find_case = !case;
+                self.find_scroll = true;
+            }
+            if ui
+                .selectable_label(self.find_whole_word, "ab|")
+                .on_hover_text("Whole words only")
+                .clicked()
+            {
+                self.find_whole_word = !self.find_whole_word;
+                self.find_index = 0;
+                self.find_scroll = true;
+            }
+            if ui
+                .selectable_label(self.find_regex, ".*")
+                .on_hover_text("Regular expression (groups expand in Replace: $1)")
+                .clicked()
+            {
+                self.find_regex = !self.find_regex;
+                self.find_index = 0;
                 self.find_scroll = true;
             }
             if ui.small_button("×").on_hover_text("Close (Esc)").clicked() {
@@ -33945,6 +34056,8 @@ mod tests {
             find_replace: String::new(),
             find_undo: None,
             find_case: false,
+            find_whole_word: false,
+            find_regex: false,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -35644,6 +35757,8 @@ mod tests {
             find_replace: String::new(),
             find_undo: None,
             find_case: false,
+            find_whole_word: false,
+            find_regex: false,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -41622,6 +41737,47 @@ mod tests {
         // Non-overlapping: "aa" in "aaa" matches once.
         assert_eq!(WritingApp::find_matches("aaa", "aa", false), vec![(0, 2)]);
         assert!(WritingApp::find_matches("hi", "hello", false).is_empty());
+    }
+
+    /// The find toggles: whole words, linear-time expressions (with a clear
+    /// error for a bad one), and plain searches that stay literal.
+    #[test]
+    fn find_options_cover_whole_words_and_expressions() {
+        let whole = WritingApp::find_options(false, true, false);
+        assert_eq!(
+            WritingApp::find_matches_with("cat scatter cat", "cat", &whole).unwrap(),
+            vec![(0, 3), (12, 15)],
+            "whole words skip the cat inside scatter"
+        );
+        let regex = WritingApp::find_options(false, false, true);
+        assert_eq!(
+            WritingApp::find_matches_with("a1 b2", r"\d", &regex).unwrap(),
+            vec![(1, 2), (4, 5)]
+        );
+        assert!(WritingApp::find_matches_with("x", "(", &regex).is_err());
+        let plain = WritingApp::find_options(false, false, false);
+        assert_eq!(
+            WritingApp::find_matches_with("a^b", "^b", &plain).unwrap(),
+            vec![(1, 3)],
+            "a plain search takes ^ literally"
+        );
+    }
+
+    /// Replace expands `$1` for an expression and honours "current match
+    /// only"; the plain path behaves exactly as before.
+    #[test]
+    fn replace_expands_regex_groups_and_one_match() {
+        let regex = WritingApp::find_options(false, false, true);
+        let (out, n) =
+            WritingApp::replace_matching("Doe, John", r"(\w+), (\w+)", "$2 $1", &regex, None);
+        assert_eq!(out, "John Doe");
+        assert_eq!(n, 1);
+
+        let whole = WritingApp::find_options(false, true, false);
+        let (out, n) =
+            WritingApp::replace_matching("cat scatter cat", "cat", "dog", &whole, Some(1));
+        assert_eq!(out, "cat scatter dog");
+        assert_eq!(n, 1);
     }
 
     #[test]
