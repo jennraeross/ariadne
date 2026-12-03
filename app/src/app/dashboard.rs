@@ -3,9 +3,10 @@
 use egui::{Color32, FontId, RichText, ScrollArea, Vec2};
 
 use crate::icons as icon;
+use crate::ui::color::readable_group_color;
 use crate::{
-    civil_from_days, format_created_date, grammar, parse_created_date, readable_group_color,
-    ResolvedTheme, SystemTime, WritingApp, UNIX_EPOCH,
+    civil_from_days, format_created_date, grammar, parse_created_date, ResolvedTheme, SystemTime,
+    WritingApp, UNIX_EPOCH,
 };
 
 impl WritingApp {

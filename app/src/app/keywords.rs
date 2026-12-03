@@ -3,7 +3,8 @@
 use egui::{Color32, RichText, ScrollArea, Vec2};
 
 use crate::icons as icon;
-use crate::{readable_group_color, SystemTime, WritingApp, GROUP_COLORS};
+use crate::ui::color::readable_group_color;
+use crate::{SystemTime, WritingApp, GROUP_COLORS};
 
 impl WritingApp {
     /// Library-wide keyword occurrence counts, keyed by lowercased text.

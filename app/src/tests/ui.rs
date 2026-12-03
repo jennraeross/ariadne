@@ -287,14 +287,14 @@ fn full_width_row_click_on_text_selects() {
         .allow_missing_glyphs()
         .build_ui_state(
             |ui, state: &mut State| {
-                let resp = crate::full_width_row(
+                let resp = full_width_row(
                     ui,
                     egui::Id::new("test-row"),
                     egui::Sense::click_and_drag(),
                     24.0,
                     false,
                     None,
-                    |child| crate::full_width_row_label(child, egui::RichText::new("Test Group")),
+                    |child| full_width_row_label(child, egui::RichText::new("Test Group")),
                 );
                 if resp.clicked() {
                     state.row_clicked = true;
@@ -660,7 +660,7 @@ fn repro_row_drag_layer_conflict() {
         .allow_missing_glyphs()
         .build_ui_state(
             |ui, state: &mut State| {
-                let resp = crate::full_width_row(
+                let resp = full_width_row(
                     ui,
                     egui::Id::new("drag-row"),
                     egui::Sense::click_and_drag(),
@@ -668,7 +668,7 @@ fn repro_row_drag_layer_conflict() {
                     false,
                     None,
                     |child| {
-                        crate::full_width_row_label(child, egui::RichText::new("Drag me"));
+                        full_width_row_label(child, egui::RichText::new("Drag me"));
                     },
                 );
                 state.row_rect = Some(resp.rect);
@@ -1004,9 +1004,9 @@ fn sidebar_swipe_toggles_once_despite_momentum() {
 
 #[test]
 fn contrasting_text_picks_dark_on_light_and_white_on_dark() {
-    let light = crate::contrasting_text(egui::Color32::from_rgb(0xe5, 0xc0, 0x7b));
+    let light = contrasting_text(egui::Color32::from_rgb(0xe5, 0xc0, 0x7b));
     assert!(light.r() < 80);
-    let dark = crate::contrasting_text(egui::Color32::from_rgb(0x3b, 0x42, 0x52));
+    let dark = contrasting_text(egui::Color32::from_rgb(0x3b, 0x42, 0x52));
     assert_eq!(dark, egui::Color32::WHITE);
 }
 
@@ -1016,11 +1016,11 @@ fn contrasting_text_picks_dark_on_light_and_white_on_dark() {
 fn readable_group_color_meets_contrast_on_light_and_dark() {
     let light_bg = egui::Color32::from_rgb(0xf7, 0xf4, 0xef);
     let gold = egui::Color32::from_rgb(0xe5, 0xc0, 0x7b);
-    let fixed = crate::readable_group_color(gold, light_bg);
+    let fixed = readable_group_color(gold, light_bg);
     assert!(contrast_ratio(fixed, light_bg) >= 4.5);
     let dark_bg = egui::Color32::from_rgb(0x1e, 0x1e, 0x22);
     let gray = egui::Color32::from_rgb(0x8a, 0x93, 0xa6);
-    let fixed = crate::readable_group_color(gray, dark_bg);
+    let fixed = readable_group_color(gray, dark_bg);
     assert!(contrast_ratio(fixed, dark_bg) >= 4.5);
 }
 

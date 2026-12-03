@@ -3,12 +3,12 @@
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
-use super::sheet::{Group, Sheet, SidebarSelection};
+use super::sheet::{epoch_time, Group, Sheet, SidebarSelection};
 use crate::{
     default_editor_font_size, default_export_language, default_style_name, default_true, AppTheme,
-    AttachedImage, ExportFormat, FocusScope, GroupStyle, KeywordStyle, PresentAspect, SpellDialect,
-    Tombstone,
+    ExportFormat, FocusScope, GroupStyle, PresentAspect, SpellDialect, Tombstone,
 };
+use std::time::UNIX_EPOCH;
 
 /// On-disk form of the library. `version` lets future builds migrate.
 #[derive(Serialize, Deserialize)]
@@ -198,4 +198,37 @@ pub(crate) struct SavedLibrary {
     /// to converge the stores. Session-only, never persisted.
     #[serde(skip)]
     pub(crate) dirty: bool,
+}
+
+/// One image attached to the library.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct AttachedImage {
+    /// Stable, filename-safe reference used as `attachment:<id>`.
+    pub(crate) id: String,
+    /// Original file name, for menus and export file names.
+    pub(crate) name: String,
+    /// Lowercase extension without the dot, e.g. `png`.
+    pub(crate) ext: String,
+}
+
+/// Presentation for one library-wide keyword (by lowercased text).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct KeywordStyle {
+    #[serde(default)]
+    pub(crate) color: Option<String>,
+    #[serde(default)]
+    pub(crate) favorite: bool,
+    /// When this style last changed, for newest-wins sync.
+    #[serde(default = "epoch_time")]
+    pub(crate) modified: SystemTime,
+}
+
+impl Default for KeywordStyle {
+    fn default() -> Self {
+        Self {
+            color: None,
+            favorite: false,
+            modified: UNIX_EPOCH,
+        }
+    }
 }

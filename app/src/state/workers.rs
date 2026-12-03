@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{gdrive, grammar, update, Instant, SystemTime};
+use crate::{custom_theme, gdrive, grammar, update, Instant, SystemTime};
 
 /// Google Drive connection state. Session-only.
 #[derive(Default)]
@@ -316,4 +316,43 @@ pub(crate) enum GrammarAction {
         covered: String,
     },
     LearnWord(String),
+}
+
+/// An in-app style editing session (not persisted).
+pub(crate) struct StyleEditState {
+    /// File name without extension. Empty for a brand-new style.
+    pub(crate) name: String,
+    /// Full CSS text being edited.
+    pub(crate) content: String,
+    /// True when saving must pick an unused file name.
+    pub(crate) is_new: bool,
+}
+
+/// An in-app theme editing session. The draft keys live here and are
+/// mirrored into `theme_draft` for live preview; saving persists.
+pub(crate) struct ThemeEditorState {
+    /// Edited theme id, or `None` for a brand-new theme.
+    pub(crate) id: Option<String>,
+    /// Draft display name.
+    pub(crate) name: String,
+    /// Draft key colors (live-previewed).
+    pub(crate) keys: custom_theme::CustomKeys,
+}
+
+/// Irreversible action waiting for the confirmation modal.
+pub(crate) enum ConfirmDelete {
+    /// Permanently delete one sheet, identified by UUID so list shifts
+    /// while the modal is open cannot target the wrong sheet.
+    SheetForever(String),
+    EmptyTrash,
+}
+
+/// Which sheets-panel control the pointer is over (last frame's hover).
+/// Cards and header buttons read it for their hover styling; it resets
+/// every frame before the panel paints.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SheetHover {
+    NewSheet,
+    EmptyTrash,
+    Card(usize),
 }

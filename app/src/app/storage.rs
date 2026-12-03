@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::{Group, MirrorAssetState, MirrorFileState, Section, Sheet, WindowState, WritingApp};
+use crate::{Group, Section, Sheet, WindowState, WritingApp};
 
 impl WritingApp {
     /// Path of the persisted library file in the OS app-data folder.
@@ -767,4 +767,23 @@ impl WritingApp {
     pub(crate) fn icloud_drive_dir() -> Option<PathBuf> {
         None
     }
+}
+
+/// Last-written state of one iCloud/Drive mirror file, so unchanged saves
+/// can skip re-reading it. Keyed by the destination path.
+pub(crate) struct MirrorFileState {
+    // File metadata uses std's clock even on wasm (our `SystemTime` alias
+    // is web_time there, which is a different type).
+    pub(crate) mtime: Option<std::time::SystemTime>,
+    pub(crate) len: u64,
+    pub(crate) hash: u64,
+}
+
+/// Last-copied state of one mirrored attachment. Both source and
+/// destination metadata are compared, so a changed file is re-copied.
+pub(crate) struct MirrorAssetState {
+    pub(crate) src_mtime: Option<std::time::SystemTime>,
+    pub(crate) src_len: u64,
+    pub(crate) dst_mtime: Option<std::time::SystemTime>,
+    pub(crate) dst_len: u64,
 }
