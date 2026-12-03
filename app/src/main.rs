@@ -29211,20 +29211,23 @@ impl WritingApp {
             ),
             egui::StrokeKind::Inside,
         );
+        // Inset the slide from the frame: the thumbnail is a page, not a
+        // clipped edge-to-edge crop.
+        let inner = rect.shrink(6.0);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(rect)
+                .max_rect(inner)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.set_clip_rect(inner.intersect(ui.clip_rect()));
         self.render_slide(
             ctx,
             &mut child,
             &slides[index],
             index,
-            (rect.width() / 900.0).clamp(0.15, 1.0),
+            (inner.width() / 900.0).clamp(0.15, 1.0),
             layouts.get(index).copied().unwrap_or(SlideLayout::Stacked),
-            rect.height(),
+            inner.height(),
         );
     }
 
