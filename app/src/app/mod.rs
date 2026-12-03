@@ -4,6 +4,8 @@
 pub(crate) mod archive;
 pub(crate) mod conflicts;
 pub(crate) mod export_ui;
+pub(crate) mod grammar;
+pub(crate) mod history;
 pub(crate) mod images;
 pub(crate) mod import;
 pub(crate) mod library;
