@@ -24868,13 +24868,20 @@ blockquote {
             (screen.width() - 48.0).min(760.0).max(420.0),
             (screen.height() - 96.0).clamp(420.0, 780.0),
         );
+        eprintln!(
+            "settings screen={screen:?} ppp={} size={size:?}",
+            ctx.pixels_per_point()
+        );
         egui::Window::new("Settings")
             .id(egui::Id::new("settings_modal"))
             .open(&mut open)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            // Position from the current screen every frame: an anchor is
+            // applied once, so a later interface-scale change left the
+            // dialog at the old size and off-centre.
+            .fixed_pos(screen.center() - size * 0.5)
             .fixed_size(size)
             .frame(self.modal_frame())
             .order(egui::Order::Foreground)
@@ -24886,6 +24893,12 @@ blockquote {
                     Some(egui::FontId::proportional(15.0));
                 let content_h =
                     (size.y - 48.0 - 56.0 - if narrow { 40.0 } else { 0.0 }).max(300.0);
+                // The window is auto-sized, so cap it: without this the
+                // theme grid widens it past the screen and the title bar is
+                // left short.
+                ui.set_max_width(size.x);
+                let body_max = (size.x - if narrow { 32.0 } else { rail_w + 40.0 })
+                    .max(300.0);
                 if narrow {
                     // The rail becomes the same tabs in a row, daily first,
                     // divider before the occasional ones.
@@ -24955,8 +24968,9 @@ blockquote {
                     }
                     // Right content: the selected tab, scrollable.
                     ui.vertical(|ui| {
+                        ui.set_max_width(body_max);
                         if narrow {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_min_width(body_max);
                         } else {
                             ui.set_min_width(440.0);
                         }
@@ -25002,6 +25016,10 @@ blockquote {
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                // Wrap the tab's content at the column, not at
+                                // the window: otherwise the theme grid widens
+                                // the dialog past the screen at 125%.
+                                ui.set_max_width(body_max);
                                 match self.settings_tab {
                                 SettingsTab::Appearance => {
                 Self::dashboard_section(ui, self.theme, "THEME");
@@ -25976,6 +25994,9 @@ blockquote {
 
     /// Custom title bar: window dots, title, and close button.
     fn modal_top_bar(&self, ui: &mut egui::Ui, title: &str, close: &mut bool) {
+        // Fill the dialog: a frame sizes to its content, so the title row
+        // must claim the width or it stops short of the right edge.
+        let width = (ui.available_width() - 32.0).max(0.0);
         egui::Frame::new()
             .fill(self.theme.bg_panel())
             .inner_margin(egui::Margin {
@@ -25985,6 +26006,7 @@ blockquote {
                 bottom: 9,
             })
             .show(ui, |ui| {
+                ui.set_min_width(width);
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
                     ui.label(
@@ -26211,7 +26233,7 @@ blockquote {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_pos(screen.center() - size * 0.5)
             .fixed_size(size)
             .frame(self.modal_frame())
             .order(egui::Order::Foreground)
@@ -26589,6 +26611,7 @@ blockquote {
                                         );
                                     });
                                     ui.add_space(10.0);
+                                    if !no_preview {
                                     Self::dashboard_section(ui, self.theme, "PREVIEW");
                                     egui::Frame::new()
                                         .fill(self.theme.bg_sheets())
@@ -26692,6 +26715,7 @@ blockquote {
                                                 });
                                             });
                                         });
+                                    }
                                 },
                             );
                         });
@@ -26778,23 +26802,27 @@ blockquote {
                             );
                         });
                     });
-                    ui.add_space(6.0);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!(
-                                    "{}  Import project archive…",
-                                    icon::FILE_ZIP
-                                ))
-                                .size(10.5)
-                                .color(self.theme.text_faint()),
+                    // Rare enough for the wide layout; at the narrow sizes
+                    // it would push the dialog past the window.
+                    if screen.width() >= 760.0 {
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}  Import project archive…",
+                                        icon::FILE_ZIP
+                                    ))
+                                    .size(10.5)
+                                    .color(self.theme.text_faint()),
+                                )
+                                .frame(false),
                             )
-                            .frame(false),
-                        )
-                        .on_hover_text("Merge a .zip backup into this library")
-                        .clicked()
-                    {
-                        do_import_archive = true;
+                            .on_hover_text("Merge a .zip backup into this library")
+                            .clicked()
+                        {
+                            do_import_archive = true;
+                        }
                     }
             });
         if close {
@@ -32228,7 +32256,7 @@ impl eframe::App for WritingApp {
                     egui::Frame::new()
                         .fill(self.theme.bg_sheets_header())
                         .corner_radius(6.0)
-                        .inner_margin(egui::Margin::ZERO)
+                        .inner_margin(egui::Margin::symmetric(2, 2))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             // One active segment, as a view mode: Lib shows
@@ -32244,6 +32272,7 @@ impl eframe::App for WritingApp {
                             for (label, mode, tip) in [
                                 ("Lib", 0u8, "Library and sheets"),
                                 ("Sheets", 1u8, "Sheets pane only"),
+                                ("Editor", 2u8, "Editor only"),
                             ] {
                                 let active = pane_mode == mode;
                                 egui::Frame::new()
@@ -32252,7 +32281,7 @@ impl eframe::App for WritingApp {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .corner_radius(5.0)
+                                    .corner_radius(4.0)
                                     .inner_margin(egui::Margin::ZERO)
                                     .show(ui, |ui| {
                                         let button = egui::Button::new(
@@ -32264,19 +32293,26 @@ impl eframe::App for WritingApp {
                                         )
                                         .frame(false);
                                         if ui
-                                            .add_sized([46.0, 24.0], button)
+                                            .add_sized([44.0, 22.0], button)
                                             .on_hover_text(tip)
                                             .clicked()
                                         {
                                             if narrow_dashboard {
                                                 self.close_dashboard();
                                             }
-                                            if mode == 0 {
-                                                self.library_visible = true;
-                                                self.sheets_visible = true;
-                                            } else {
-                                                self.library_visible = false;
-                                                self.sheets_visible = true;
+                                            match mode {
+                                                0 => {
+                                                    self.library_visible = true;
+                                                    self.sheets_visible = true;
+                                                }
+                                                1 => {
+                                                    self.library_visible = false;
+                                                    self.sheets_visible = true;
+                                                }
+                                                _ => {
+                                                    self.library_visible = false;
+                                                    self.sheets_visible = false;
+                                                }
                                             }
                                             self.save_library();
                                         }
