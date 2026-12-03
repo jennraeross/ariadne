@@ -2,6 +2,7 @@
 //! the export UI, and project archives.
 
 pub(crate) mod archive;
+pub(crate) mod conflicts;
 pub(crate) mod export_ui;
 pub(crate) mod images;
 pub(crate) mod import;
@@ -10,3 +11,4 @@ pub(crate) mod preview;
 pub(crate) mod saveload;
 pub(crate) mod selection;
 pub(crate) mod storage;
+pub(crate) mod sync;
