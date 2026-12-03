@@ -32,6 +32,9 @@ allow = [
   # data-only, never modified.
   "CDLA-Permissive-2.0",
   "Ubuntu-font-1.0",
+  # libjpeg's permissive notice (jpeg-encoder, through craft-image-codecs):
+  # attribution in documentation, no copyleft.
+  "IJG",
 ]
 confidence-threshold = 0.8
 # Weak file-level copyleft: fine to link, notices stay intact.
