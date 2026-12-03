@@ -277,3 +277,6 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 3e | `src/export/worker.rs` | 441 | fmt, clippy, 315 tests |
 | 3f | `src/theme/export.rs` | 875 | fmt, clippy, 315 tests |
 | 4a | `src/present/{mod,render,console}.rs` | 3,509 | fmt, clippy, 315 tests |
+| 5a | `src/app/{preview,export_ui,archive}.rs` | 1,850 | fmt, clippy, 315 tests |
+| 5b | `src/app/{images,import}.rs` | 865 | fmt, clippy, 315 tests |
+| 5c | `src/app/{storage,saveload}.rs` | 1,774 | fmt, clippy, 315 tests |
