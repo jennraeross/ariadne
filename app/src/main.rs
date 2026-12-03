@@ -14431,6 +14431,28 @@ blockquote {
     }
 
     /// Image kind from magic bytes. Only web-friendly formats are accepted.
+    /// What to store for an attached picture. PNG, JPEG and GIF are kept
+    /// byte for byte; anything else (WebP, TIFF, BMP, HEIC from a phone…)
+    /// is decoded by craft-image-codecs and re-encoded as PNG, so the editor
+    /// preview and the exporters, which embed only the three web formats,
+    /// all understand it.
+    fn prepare_image(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+        if let Some(kind) = Self::sniff_image_kind(bytes) {
+            return Some((bytes.to_vec(), kind));
+        }
+        let img = craft_image_codecs::decode(bytes).ok()?;
+        if img.width() == 0 || img.height() == 0 {
+            return None;
+        }
+        let png = craft_image_codecs::encode(
+            &img,
+            craft_image_codecs::Format::Png,
+            &craft_image_codecs::EncodeOptions::default(),
+        )
+        .ok()?;
+        Some((png, "png"))
+    }
+
     fn sniff_image_kind(bytes: &[u8]) -> Option<&'static str> {
         if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
             Some("png")
@@ -14661,18 +14683,18 @@ blockquote {
     /// (or appended when it has no focus). Failures set `status`.
     fn attach_one_image(&mut self, ctx: &egui::Context, bytes: &[u8], name: &str) -> bool {
         let name = if name.is_empty() { "image" } else { name };
-        let Some(kind) = Self::sniff_image_kind(bytes) else {
-            self.status = format!("Unsupported image (need PNG, JPEG or GIF): {name}");
+        let Some((bytes, kind)) = Self::prepare_image(bytes) else {
+            self.status = format!("Could not read {name} as an image");
             return false;
         };
         // Decode once here so corrupt files are rejected up front and the
         // exporters can rely on the bytes being valid.
-        if Self::image_dimensions(bytes).is_none() {
+        if Self::image_dimensions(&bytes).is_none() {
             self.status = format!("Could not decode {name}");
             return false;
         }
         let ext = if kind == "jpg" { "jpg" } else { kind };
-        let Some(id) = self.attach_image_bytes(bytes, name, ext) else {
+        let Some(id) = self.attach_image_bytes(&bytes, name, ext) else {
             self.status = "Could not store the attachment".to_string();
             return false;
         };
@@ -36744,7 +36766,7 @@ mod tests {
         assert!(!app.attach_one_image(&ctx, b"hello world", "note"));
         assert!(app.attached_images.is_empty());
         assert!(!app.sheets[0].content.contains("attachment:"));
-        assert!(app.status.contains("Unsupported image"));
+        assert!(app.status.contains("Could not read"));
         // PNG magic but truncated: validation passes, decode fails.
         let mut truncated = test_png_bytes();
         truncated.truncate(40);
@@ -42844,6 +42866,33 @@ mod tests {
         assert!(!root.join("managed.md").exists());
         assert!(root.join("user.md").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    /// PNG/JPEG/GIF are kept byte for byte; a format only craft-image-codecs
+    /// reads is transcoded to PNG so preview and every exporter handle it.
+    #[test]
+    fn attachments_take_formats_beyond_the_web_three() {
+        let png = test_png_bytes();
+        let (same, kind) = WritingApp::prepare_image(&png).expect("png passes through");
+        assert_eq!(kind, "png");
+        assert_eq!(same, png, "no needless re-encode");
+
+        let img = craft_image_codecs::decode(&png).expect("decode the fixture");
+        let bmp = craft_image_codecs::encode(
+            &img,
+            craft_image_codecs::Format::Bmp,
+            &craft_image_codecs::EncodeOptions::default(),
+        )
+        .expect("encode a bmp");
+        let (stored, kind) = WritingApp::prepare_image(&bmp).expect("bmp converts");
+        assert_eq!(kind, "png");
+        assert_eq!(&stored[..4], &[0x89, b'P', b'N', b'G']);
+        assert!(
+            WritingApp::image_dimensions(&stored).is_some(),
+            "the transcoded bytes decode"
+        );
+        assert!(WritingApp::prepare_image(b"not an image at all").is_none());
     }
 
     #[test]

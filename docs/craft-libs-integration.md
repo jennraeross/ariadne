@@ -235,3 +235,8 @@ resetting, and settings survive upgrades through migrations.
   The RTF switch waits: craft-rtf writes a fixed stylesheet and ignores
   paragraph spacing/indents, so first-line indents and per-style sizes
   would be lost; the hand-built RTF writer stays until that lands upstream.
+- 2026-12-02: attached pictures take more than PNG/JPEG/GIF. WebP, TIFF,
+  BMP, TGA, ICO, QOI, EXR, HDR, FITS and iPhone HEIC decode through
+  craft-image-codecs and are stored as PNG, so the preview, DOCX, EPUB and
+  PDF all see bytes they can embed. PNG/JPEG/GIF still pass through
+  untouched; malformed files report instead of panicking.

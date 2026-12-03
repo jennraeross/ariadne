@@ -43,6 +43,8 @@ craft-html = { version = "0.1", git = "https://github.com/storytold/craft-libs",
 craft-markdown = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc" }
 # A .tex export from the same word-model document as DOCX.
 craft-latex = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc" }
+# Reading attached pictures beyond PNG/JPEG/GIF (WebP, TIFF, BMP, HEIC…).
+craft-image-codecs = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc", features = ["heif"] }
 # Equations: LaTeX to an OMML tree (Word) and MathML (HTML/EPUB).
 craft-math = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "39c7c75c52aca67716e5b4bb46dd1196ae1943cc" }
 # Hyphenation points for PDF line breaking (bundled English patterns).
