@@ -1039,3 +1039,58 @@ impl WritingApp {
 
     // ---------------- history ----------------
 }
+
+impl WritingApp {
+    /// Widget id of the main editor for `sel` (matches `edit_sheet_body`).
+    /// Stable editor widget id for a sheet UUID. Keying by UUID (not the
+    /// list index) keeps egui's cursor, scroll and undo state attached to
+    /// the same sheet after a permanent delete or drag-reorder shifts the
+    /// indices; otherwise Ctrl+Z could restore another sheet's text.
+    pub(crate) fn editor_widget_id_for(sheet_id: &str) -> egui::Id {
+        egui::Id::new(("central_markdown_editor", sheet_id))
+    }
+
+    /// Editor widget id for the sheet at `sel`.
+    pub(crate) fn editor_widget_id(&self, sel: usize) -> egui::Id {
+        match self.sheets.get(sel) {
+            Some(sheet) => Self::editor_widget_id_for(&sheet.id),
+            None => egui::Id::new(("central_markdown_editor", format!("missing-{sel}"))),
+        }
+    }
+
+    /// Half a viewport of breathing room so the typewriter caret can
+    /// actually reach the vertical center on the first and last lines.
+    /// Must be called inside scroll content, where the clip rect is the
+    /// visible viewport.
+    pub(crate) fn typewriter_pad(ui: &mut egui::Ui) {
+        ui.add_space((ui.clip_rect().height() / 2.0).max(0.0));
+    }
+
+    /// Content in a readable-measure column, centred in whatever space the pane
+    /// has. Must be used where vertical space is already bounded (e.g. inside a
+    /// scroll area); wrapping a bare panel collapses the content height.
+    ///
+    /// Narrower than the measure, the column fills the pane; wider, the spare
+    /// space splits either side so the text keeps its place on the page instead
+    /// of hugging the sheet list.
+    pub(crate) fn measure_column(
+        ui: &mut egui::Ui,
+        max_w: f32,
+        content: impl FnOnce(&mut egui::Ui),
+    ) {
+        let available = ui.available_width();
+        let w = available.min(max_w);
+        let pad = ((available - w) / 2.0).max(0.0);
+        let rect = ui.available_rect_before_wrap();
+        let inner = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + pad, rect.top()),
+            egui::vec2(w, rect.height()),
+        );
+        // A bounded child rect, not a nested horizontal: the editor wraps to the
+        // column, and a horizontal row would hand it the pane's width instead.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_width(w);
+            content(ui);
+        });
+    }
+}

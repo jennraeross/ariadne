@@ -379,3 +379,28 @@ impl WritingApp {
         self.save_library();
     }
 }
+
+impl WritingApp {
+    /// Parse a whole-line image reference `![alt](src)`. Returns `None` for
+    /// anything else (inline images stay plain text for now).
+    pub(crate) fn parse_image_ref(line: &str) -> Option<(String, String)> {
+        let line = line.trim();
+        let rest = line.strip_prefix("![")?;
+        let close = rest.find(']')?;
+        if !rest[close..].starts_with("](") || !rest.ends_with(')') {
+            return None;
+        }
+        let alt = rest[..close].to_string();
+        let src = rest[close + 2..rest.len() - 1].trim().to_string();
+        if src.is_empty() {
+            None
+        } else {
+            Some((alt, src))
+        }
+    }
+
+    /// True for lines that are just an image reference.
+    pub(crate) fn is_image_line(line: &str) -> bool {
+        Self::parse_image_ref(line).is_some()
+    }
+}

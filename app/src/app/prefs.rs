@@ -178,3 +178,40 @@ impl WritingApp {
         }
     }
 }
+
+impl WritingApp {
+    pub(crate) fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot_path.clone() else {
+            return;
+        };
+        self.frame_count = self.frame_count.saturating_add(1);
+        let shot_frame = std::env::var("ARIADNE_SCREENSHOT_FRAMES")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(120);
+        if self.frame_count == shot_frame && !self.screenshot_requested {
+            self.screenshot_requested = true;
+            // The image arrives in this callback now, not as an input event.
+            // The request itself does not repaint, so the close is nudged.
+            let path = path.clone();
+            let ctx_for_close = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let pixels: Vec<u8> = image
+                    .pixels
+                    .iter()
+                    .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
+                    .collect();
+                if let Some(img) =
+                    image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, pixels)
+                {
+                    let _ = img.save(&path);
+                }
+                ctx_for_close.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx_for_close.request_repaint();
+            });
+        }
+    }
+}

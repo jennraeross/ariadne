@@ -2,10 +2,11 @@
 //! and writing the finished bytes to disk.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::export::styles::{is_reserved_style, virtual_style_css, STYLE_TEMPLATE, VIRTUAL_STYLES};
 use crate::icons as icon;
-use crate::{ExportTheme, PendingDialog, StyleEditState};
+use crate::{ExportPending, ExportTheme, ExportWorkerResult, PendingDialog, Sheet, StyleEditState};
 
 use egui::{Color32, FontId, RichText, ScrollArea, Vec2};
 
@@ -1235,6 +1236,353 @@ impl WritingApp {
             self.show_export_popover = false;
         } else if do_share {
             self.share_export(fmt);
+        }
+    }
+}
+
+impl WritingApp {
+    /// Filename stem from the first selected sheet's title, made filesystem-safe.
+    pub(crate) fn export_stem(sheets: &[Sheet], idxs: &[usize]) -> String {
+        let first = idxs
+            .first()
+            .and_then(|i| sheets.get(*i))
+            .map(|s| Self::inferred_title(&s.content))
+            .unwrap_or_else(|| "untitled".to_string());
+        let mut stem: String = first
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else if c.is_whitespace() {
+                    '-'
+                } else {
+                    '\0'
+                }
+            })
+            .filter(|c| *c != '\0')
+            .collect();
+        while stem.contains("--") {
+            stem = stem.replace("--", "-");
+        }
+        stem = stem.trim_matches('-').to_string();
+        if stem.is_empty() {
+            stem = "ariadne-export".to_string();
+        }
+        if stem.chars().count() > 40 {
+            stem = stem.chars().take(40).collect();
+        }
+        if idxs.len() > 1 {
+            stem = format!("{stem}-plus-{}", idxs.len() - 1);
+        }
+        stem
+    }
+
+    /// Build the export bytes and write them to disk: through a save dialog
+    /// when the `dialogs` feature is on, otherwise into the Downloads folder
+    /// (or temp dir) with the path reported in the status bar.
+    pub(crate) fn do_export(&mut self, fmt: ExportFormat) {
+        self.start_document_export(fmt, false);
+    }
+
+    /// Build an export and deliver it. Page-heavy formats (PDF/DOCX/EPUB)
+    /// run on a worker thread so a long manuscript cannot freeze the UI;
+    /// text formats stay synchronous because they are effectively instant.
+    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
+    pub(crate) fn start_document_export(&mut self, fmt: ExportFormat, open_with_app: bool) {
+        let targets = self.export_targets();
+        if targets.is_empty() {
+            self.status = "Nothing to export".to_string();
+            return;
+        }
+        if self.export_rx.is_some() {
+            self.status = "An export is already running".to_string();
+            return;
+        }
+        let stem = Self::export_stem(&self.sheets, &targets);
+        let filename = format!("{stem}.{}", fmt.extension());
+        let heavy = !cfg!(target_arch = "wasm32")
+            && matches!(
+                fmt,
+                ExportFormat::Pdf | ExportFormat::Docx | ExportFormat::Epub | ExportFormat::Odt
+            );
+        if !heavy {
+            let (bytes, warnings) = self.export_bytes_for(fmt, &targets);
+            if open_with_app {
+                self.finish_share_export(&bytes, &filename, &warnings);
+            } else {
+                self.write_export_file(&bytes, &filename, fmt, &warnings);
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut warnings = Vec::new();
+            if let Some(warning) = self.refresh_active_style() {
+                warnings.push(warning);
+            }
+            let sheets = self.sheets.clone();
+            let export_css = self.export_css.clone();
+            let attached_fonts = self.attached_fonts.clone();
+            let attached_images = self.attached_images.clone();
+            let export_author = self.export_author.clone();
+            let export_language = self.export_language.clone();
+            let export_cover = self.export_cover.clone();
+            let smart_quotes = self.smart_quotes;
+            let idxs = targets.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut app = Self::export_worker_app(
+                    sheets,
+                    export_css,
+                    attached_fonts,
+                    attached_images,
+                    export_author,
+                    export_language,
+                    export_cover,
+                    smart_quotes,
+                );
+                let (bytes, mut worker_warnings) = match fmt {
+                    ExportFormat::Pdf => app.export_pdf_bytes(&idxs),
+                    ExportFormat::Docx => (app.export_docx_bytes(&idxs), Vec::new()),
+                    ExportFormat::Epub => (app.export_epub_bytes(&idxs), Vec::new()),
+                    ExportFormat::Odt => (app.export_odt_bytes(&idxs), Vec::new()),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                worker_warnings.extend(warnings);
+                let _ = tx.send(ExportWorkerResult {
+                    bytes,
+                    warnings: worker_warnings,
+                });
+            });
+            self.export_rx = Some(rx);
+            self.export_pending = Some(ExportPending {
+                filename,
+                fmt,
+                open_with_app,
+            });
+            self.status = "Exporting…".to_string();
+            self.show_export_popover = false;
+        }
+    }
+
+    /// Poll the export worker and deliver finished bytes on the UI thread
+    /// (dialogs and browser downloads must run here).
+    pub(crate) fn poll_export_job(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.export_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.export_rx = None;
+                let Some(pending) = self.export_pending.take() else {
+                    return;
+                };
+                if pending.open_with_app {
+                    self.finish_share_export(&result.bytes, &pending.filename, &result.warnings);
+                } else {
+                    self.write_export_file(
+                        &result.bytes,
+                        &pending.filename,
+                        pending.fmt,
+                        &result.warnings,
+                    );
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.export_rx = None;
+                self.export_pending = None;
+                self.status = "Export failed: the worker stopped unexpectedly".to_string();
+            }
+        }
+    }
+
+    /// Build export bytes for the given sheets, refreshing the active style
+    /// from its file first so outside edits apply.
+    pub(crate) fn export_bytes_for(
+        &mut self,
+        fmt: ExportFormat,
+        targets: &[usize],
+    ) -> (Vec<u8>, Vec<String>) {
+        let mut warnings: Vec<String> = Vec::new();
+        if let Some(warning) = self.refresh_active_style() {
+            warnings.push(warning);
+        }
+        let bytes: Vec<u8> = match fmt {
+            ExportFormat::Md => self.export_markdown(targets).into_bytes(),
+            ExportFormat::Html => self.export_html(targets).into_bytes(),
+            ExportFormat::Rtf => self.export_rtf(targets).into_bytes(),
+            ExportFormat::Pdf => {
+                let (bytes, mut w) = self.export_pdf_bytes(targets);
+                warnings.append(&mut w);
+                bytes
+            }
+            ExportFormat::Docx => self.export_docx_bytes(targets),
+            ExportFormat::Epub => self.export_epub_bytes(targets),
+            ExportFormat::Odt => self.export_odt_bytes(targets),
+            ExportFormat::Latex => self.export_latex(targets).into_bytes(),
+        };
+        (bytes, warnings)
+    }
+
+    /// Write finished export bytes to disk via a save dialog (or straight to
+    /// Downloads without the dialogs feature), reporting into the status bar.
+    pub(crate) fn write_export_file(
+        &mut self,
+        bytes: &[u8],
+        filename: &str,
+        fmt: ExportFormat,
+        warnings: &[String],
+    ) {
+        let count = self.export_targets().len();
+        let noun = if count == 1 { "sheet" } else { "sheets" };
+        #[cfg(feature = "dialogs")]
+        {
+            let (label, ext) = match fmt {
+                ExportFormat::Md => ("Markdown", "md"),
+                ExportFormat::Html => ("Web page", "html"),
+                ExportFormat::Rtf => ("Rich Text", "rtf"),
+                ExportFormat::Pdf => ("PDF", "pdf"),
+                ExportFormat::Docx => ("Word", "docx"),
+                ExportFormat::Epub => ("ePub", "epub"),
+                ExportFormat::Odt => ("OpenDocument", "odt"),
+                ExportFormat::Latex => ("LaTeX", "tex"),
+            };
+            self.dialogs.ask(
+                craft_dialogs::FileDialog::save()
+                    .file_name(filename)
+                    .filter(label, &[ext]),
+                PendingDialog::SaveExport {
+                    bytes: bytes.to_vec(),
+                    fmt,
+                    count,
+                    noun: noun.to_string(),
+                    warnings: warnings.to_vec(),
+                },
+            );
+        }
+        #[cfg(not(feature = "dialogs"))]
+        {
+            // Browser build: no save dialog exists, so hand the bytes to
+            // the browser as a download.
+            #[cfg(target_arch = "wasm32")]
+            {
+                if crate::web::download(filename, bytes, crate::web::mime_for_ext(&fmt.extension()))
+                {
+                    self.status = format!("Downloaded {count} {noun}");
+                    Self::append_warnings(&mut self.status, warnings);
+                } else {
+                    self.status = "Export failed: the browser blocked the download".to_string();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let dir = directories::UserDirs::new()
+                    .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
+                    .unwrap_or_else(std::env::temp_dir);
+                let path = dir.join(&filename);
+                match std::fs::write(&path, &bytes) {
+                    Ok(()) => {
+                        self.status = format!("Exported {count} {noun} to {}", path.display());
+                        Self::append_warnings(&mut self.status, &warnings);
+                    }
+                    Err(e) => self.status = format!("Export failed: {e}"),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn append_warnings(status: &mut String, warnings: &[String]) {
+        for w in warnings {
+            status.push_str(" (");
+            status.push_str(w);
+            status.push(')');
+        }
+    }
+
+    /// Human-readable byte size for the preview dialog.
+    pub(crate) fn human_size(bytes: usize) -> String {
+        if bytes < 1024 {
+            format!("{bytes} B")
+        } else if bytes < 1024 * 1024 {
+            format!("{:.1} KB", bytes as f64 / 1024.0)
+        } else {
+            format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+        }
+    }
+
+    /// Count non-overlapping occurrences of a byte needle.
+    pub(crate) fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
+        if needle.is_empty() || haystack.len() < needle.len() {
+            return 0;
+        }
+        haystack
+            .windows(needle.len())
+            .filter(|w| *w == needle)
+            .count()
+    }
+
+    /// One-line summary of binary export output for the preview dialog.
+    pub(crate) fn export_summary(fmt: ExportFormat, bytes: &[u8]) -> String {
+        let size = Self::human_size(bytes.len());
+        match fmt {
+            ExportFormat::Pdf => {
+                let mut parts = vec![format!("PDF document"), format!("{size}")];
+                let pages = Self::count_occurrences(bytes, b"/Type /Page ")
+                    + Self::count_occurrences(bytes, b"/Type/Page");
+                if pages > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        pages,
+                        if pages == 1 { "page" } else { "pages" }
+                    ));
+                }
+                let fonts = Self::count_occurrences(bytes, b"FontFile2");
+                if fonts > 0 {
+                    parts.push(format!(
+                        "{} embedded {}",
+                        fonts,
+                        if fonts == 1 { "font" } else { "fonts" }
+                    ));
+                }
+                let images = Self::count_occurrences(bytes, b"/Subtype/Image")
+                    + Self::count_occurrences(bytes, b"/Subtype /Image");
+                if images > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        images,
+                        if images == 1 { "image" } else { "images" }
+                    ));
+                }
+                parts.join(" · ")
+            }
+            ExportFormat::Docx => {
+                let media = Self::count_occurrences(bytes, b"word/media/");
+                let mut s = format!("Word document · {size}");
+                if media > 0 {
+                    s.push_str(&format!(
+                        " · {} {}",
+                        media,
+                        if media == 1 { "image" } else { "images" }
+                    ));
+                }
+                s
+            }
+            ExportFormat::Epub => {
+                let media = Self::count_occurrences(bytes, b"OEBPS/images/");
+                let mut s = format!("ePub book · {size}");
+                if media > 0 {
+                    s.push_str(&format!(
+                        " · {} {}",
+                        media,
+                        if media == 1 { "image" } else { "images" }
+                    ));
+                }
+                s
+            }
+            _ => format!("{} · {size}", fmt.label()),
         }
     }
 }

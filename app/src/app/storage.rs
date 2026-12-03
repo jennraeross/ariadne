@@ -760,3 +760,11 @@ impl WritingApp {
         out
     }
 }
+
+impl WritingApp {
+    /// The user's iCloud Drive folder, if iCloud Drive is enabled.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn icloud_drive_dir() -> Option<PathBuf> {
+        None
+    }
+}

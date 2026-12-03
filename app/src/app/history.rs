@@ -580,3 +580,35 @@ impl WritingApp {
         }
     }
 }
+
+impl WritingApp {
+    /// Manual "Snapshot now": always makes the click take effect. When the
+    /// content already matches the newest snapshot, that snapshot's time is
+    /// refreshed and marked manual instead of piling up a duplicate; a real
+    /// change adds a new version. Returns true when a new entry was added.
+    pub(crate) fn snapshot_sheet_now(&mut self, idx: usize) -> bool {
+        let Some(content) = self.sheets.get(idx).map(|s| s.content.clone()) else {
+            return false;
+        };
+        let now = Self::now_secs();
+        let list = self.history.entry(idx).or_default();
+        if let Some(last) = list.last_mut() {
+            if last.content == content {
+                last.at = now;
+                last.manual = true;
+                self.save_history();
+                return false;
+            }
+        }
+        list.push(Snapshot {
+            content,
+            at: now,
+            manual: true,
+        });
+        while list.len() > Self::MAX_SNAPSHOTS {
+            list.remove(0);
+        }
+        self.save_history();
+        true
+    }
+}

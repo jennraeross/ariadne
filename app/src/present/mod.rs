@@ -747,3 +747,222 @@ impl WritingApp {
         self.present_font_for(ctx, family, "Present body")
     }
 }
+
+impl WritingApp {
+    /// Whether the presenter shell has painted and images may be queued.
+    /// True outside presenter mode so the editor/export preview keeps its
+    /// old immediate-queue behavior.
+    pub(crate) fn present_shell_ready(&self) -> bool {
+        if !self.present_window_open {
+            return true;
+        }
+        self.present_open_ticks >= 2
+    }
+
+    /// Start the background presenter-image worker once per run.
+    /// Browser build: never started (decodes run inline in `queue_present_image`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn kick_present_image_worker(&mut self) {
+        if self.present_image_tx.is_some() {
+            return;
+        }
+        let (job_tx, job_rx) = std::sync::mpsc::channel::<PresentImageJob>();
+        let (res_tx, res_rx) = std::sync::mpsc::channel::<PresentDecodedImage>();
+        self.present_image_tx = Some(job_tx);
+        self.present_image_rx = Some(res_rx);
+        std::thread::spawn(move || {
+            while let Ok(job) = job_rx.recv() {
+                let bytes = Self::resolve_image_bytes_uncached(
+                    &job.attached,
+                    job.icloud_dir.as_deref(),
+                    &job.src,
+                )
+                .map(|(b, _)| b);
+                let image = bytes
+                    .and_then(|b| image::load_from_memory(&b).ok())
+                    .map(|img| {
+                        let img = if img.width().max(img.height()) > 1600 {
+                            img.thumbnail(1600, 1600)
+                        } else {
+                            img
+                        };
+                        let rgba = img.to_rgba8();
+                        let (w, h) = (rgba.width(), rgba.height());
+                        (w, h, rgba.into_raw())
+                    });
+                if res_tx
+                    .send(PresentDecodedImage {
+                        src: job.src,
+                        image,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Queue one `src` for background decode (deduplicated). No-ops when
+    /// already cached, pending, or failed.
+    /// Browser build: threads don't exist on wasm, so decode inline and
+    /// upload the texture immediately (each `src` still decodes only once).
+    pub(crate) fn queue_present_image(&mut self, _ctx: &egui::Context, src: &str) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let key = format!("ariadne-export-src:{src}");
+            if self.image_textures.contains_key(&key) || self.present_image_failed.contains(src) {
+                return;
+            }
+            let bytes = Self::resolve_image_bytes_uncached(
+                &self.attached_images,
+                self.icloud_dir.as_deref(),
+                src,
+            )
+            .map(|(b, _)| b);
+            let image = bytes
+                .and_then(|b| image::load_from_memory(&b).ok())
+                .map(|img| {
+                    let img = if img.width().max(img.height()) > 1600 {
+                        img.thumbnail(1600, 1600)
+                    } else {
+                        img
+                    };
+                    let rgba = img.to_rgba8();
+                    let (w, h) = (rgba.width(), rgba.height());
+                    (w, h, rgba.into_raw())
+                });
+            match image {
+                Some((w, h, pixels)) if w > 0 && h > 0 => {
+                    let handle = _ctx.load_texture(
+                        key.clone(),
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.image_textures.insert(key, handle);
+                }
+                _ => {
+                    self.present_image_failed.insert(src.to_string());
+                }
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self
+                .image_textures
+                .contains_key(&format!("ariadne-export-src:{src}"))
+                || self.present_image_pending.contains(src)
+                || self.present_image_failed.contains(src)
+            {
+                return;
+            }
+            self.kick_present_image_worker();
+            let Some(tx) = &self.present_image_tx else {
+                return;
+            };
+            let job = PresentImageJob {
+                src: src.to_string(),
+                attached: self.attached_images.clone(),
+                icloud_dir: self.icloud_dir.clone(),
+            };
+            if tx.send(job).is_ok() {
+                self.present_image_pending.insert(src.to_string());
+            }
+        }
+    }
+
+    /// Upload finished background decodes (a few per frame so big uploads
+    /// never jank one frame). Call once per `update`.
+    pub(crate) fn poll_present_images(&mut self, ctx: &egui::Context) {
+        // Drain completed decodes without blocking; cap uploads per frame.
+        let mut uploads = 0;
+        loop {
+            if uploads >= 4 {
+                ctx.request_repaint();
+                break;
+            }
+            let done = match &self.present_image_rx {
+                Some(rx) => rx.try_recv().ok(),
+                None => None,
+            };
+            let Some(res) = done else { break };
+            self.present_image_pending.remove(&res.src);
+            match res.image {
+                Some((w, h, pixels)) if w > 0 && h > 0 => {
+                    let key = format!("ariadne-export-src:{}", res.src);
+                    let handle = ctx.load_texture(
+                        key.clone(),
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.image_textures.insert(key, handle);
+                    uploads += 1;
+                }
+                _ => {
+                    self.present_image_failed.insert(res.src);
+                }
+            }
+        }
+        if !self.present_image_pending.is_empty() {
+            ctx.request_repaint();
+        }
+        // Keep the now-unused per-frame counter moving for any external
+        // readers; uploads are capped above instead of decodes.
+        self.image_decodes_this_frame = uploads;
+    }
+
+    /// Image sources for one slide, capped like the renderers (first 4).
+    pub(crate) fn present_slide_image_srcs(slide: &Slide) -> Vec<String> {
+        slide
+            .visual
+            .iter()
+            .filter_map(|b| match b {
+                Block::Image { src, .. } => Some(src.clone()),
+                _ => None,
+            })
+            .take(4)
+            .collect()
+    }
+
+    /// Whether the current slide's images are already uploaded (or proven
+    /// missing, which renders as an instant placeholder). Used to keep the
+    /// filmstrip on cheap summary cards until the audience slide is ready,
+    /// so minis never queue ahead of the first audience paint. Never blocks:
+    /// unqueued `src`s simply read as not-ready.
+    pub(crate) fn present_current_images_ready(&self, slides: &[Slide], index: usize) -> bool {
+        let Some(slide) = slides.get(index.min(slides.len().saturating_sub(1))) else {
+            return true;
+        };
+        Self::present_slide_image_srcs(slide).iter().all(|src| {
+            self.image_textures
+                .contains_key(&format!("ariadne-export-src:{src}"))
+                || self.present_image_failed.contains(src)
+        })
+    }
+
+    /// Queue the current audience slide first, before the console filmstrip
+    /// gets to queue. Call at the top of the presenter console so
+    /// `show_present_windows` (which runs later in the same frame) wins the
+    /// worker queue. Never decodes: just orders the background jobs.
+    pub(crate) fn warm_present_current_images(&mut self, ctx: &egui::Context) {
+        if !self.present_window_open {
+            return;
+        }
+        if !self.present_shell_ready() {
+            ctx.request_repaint();
+            return;
+        }
+        let slides = self.present_slides_cached();
+        if slides.is_empty() {
+            return;
+        }
+        let idx = self.present_index.min(slides.len() - 1);
+        for src in Self::present_slide_image_srcs(&slides[idx]) {
+            self.queue_present_image(ctx, &src);
+        }
+        if !self.present_image_pending.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+}
