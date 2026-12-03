@@ -300,3 +300,12 @@ was a verbatim move verified with `cargo fmt --check`,
 `cargo clippy --locked --all-targets` and the 315-test suite; the binary was
 smoke-tested with `--screenshot` at the start and at the end (identical
 180,846-byte image).
+
+## Follow-up tidying (done)
+
+- `Span` -> `editor/content.rs`; `TableEditorState` -> `app/table_editor.rs`;
+  `MergeReport` -> `app/conflicts.rs`; `ImageStore`/`ExportImage` -> `export/`;
+  export job types -> `export/worker.rs`. `app/state.rs` is now just the
+  struct, `new()` and constants.
+- `present/console.rs` split: the style panel (sidebar, theme card,
+  `presenter_style`) -> `present/style.rs`.
