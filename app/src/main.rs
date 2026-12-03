@@ -32875,72 +32875,71 @@ impl eframe::App for WritingApp {
                         self.dashboard_open() && ui.ctx().viewport_rect().width() < 1100.0;
                     // Panes as one segmented control: each halves a toggle, so
                     // both off is the editor-only view.
-                    egui::Frame::new()
-                        .fill(self.theme.bg_sheets_header())
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::symmetric(2, 2))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            // One active segment, as a view mode: Lib shows
-                            // both panes; Sheets shows sheets alone. Neither
-                            // lit is the editor-only view (Cmd+3).
-                            let pane_mode = if !self.sheets_visible {
-                                2u8
-                            } else if !self.library_visible {
-                                1u8
+                    // Painted at an exact 26 px, the same as the search
+                    // field: laid-out children settle at slightly different
+                    // heights, which showed up as a vertical misalignment.
+                    let seg_w = 2.0 + 3.0 * 46.0 + 2.0;
+                    let (seg_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(seg_w, 26.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(seg_rect, 7.0, self.theme.bg_sheets_header());
+                    let pane_mode = if !self.sheets_visible {
+                        2u8
+                    } else if !self.library_visible {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    for (i, (label, mode, tip)) in [
+                        ("Lib", 0u8, "Library and sheets"),
+                        ("Sheets", 1u8, "Sheets pane only"),
+                        ("Editor", 2u8, "Editor only"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let r = egui::Rect::from_min_size(
+                            seg_rect.min + egui::vec2(2.0 + i as f32 * 46.0, 2.0),
+                            egui::vec2(44.0, 22.0),
+                        );
+                        let active = pane_mode == mode;
+                        if active {
+                            ui.painter().rect_filled(r, 5.0, self.theme.card_hover());
+                        }
+                        let resp =
+                            ui.interact(r, ui.id().with(("pane-mode", mode)), egui::Sense::click());
+                        ui.painter().text(
+                            r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            FontId::proportional(10.5),
+                            if active {
+                                self.theme.text_bright()
                             } else {
-                                0u8
-                            };
-                            for (label, mode, tip) in [
-                                ("Lib", 0u8, "Library and sheets"),
-                                ("Sheets", 1u8, "Sheets pane only"),
-                                ("Editor", 2u8, "Editor only"),
-                            ] {
-                                let active = pane_mode == mode;
-                                egui::Frame::new()
-                                    .fill(if active {
-                                        self.theme.card_hover()
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .corner_radius(4.0)
-                                    .inner_margin(egui::Margin::ZERO)
-                                    .show(ui, |ui| {
-                                        let button = egui::Button::new(
-                                            RichText::new(label).size(10.5).color(if active {
-                                                self.theme.text_bright()
-                                            } else {
-                                                self.theme.text_dim()
-                                            }),
-                                        )
-                                        .frame(false);
-                                        if ui
-                                            .add_sized([44.0, 22.0], button)
-                                            .on_hover_text(tip)
-                                            .clicked()
-                                        {
-                                            if narrow_dashboard {
-                                                self.close_dashboard();
-                                            }
-                                            match mode {
-                                                0 => {
-                                                    self.library_visible = true;
-                                                    self.sheets_visible = true;
-                                                }
-                                                1 => {
-                                                    self.library_visible = false;
-                                                    self.sheets_visible = true;
-                                                }
-                                                _ => {
-                                                    self.library_visible = false;
-                                                    self.sheets_visible = false;
-                                                }
-                                            }
-                                            self.save_library();
-                                        }
-                                    });
+                                self.theme.text_dim()
+                            },
+                        );
+                        if resp.on_hover_text(tip).clicked() {
+                            if narrow_dashboard {
+                                self.close_dashboard();
                             }
-                        });
+                            match mode {
+                                0 => {
+                                    self.library_visible = true;
+                                    self.sheets_visible = true;
+                                }
+                                1 => {
+                                    self.library_visible = false;
+                                    self.sheets_visible = true;
+                                }
+                                _ => {
+                                    self.library_visible = false;
+                                    self.sheets_visible = false;
+                                }
+                            }
+                            self.save_library();
+                        }
+                    }
                     // One search: the command palette behind a field-shaped
                     // button, so it reads as search without being a second
                     // focus trap.
