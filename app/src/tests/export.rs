@@ -752,7 +752,7 @@ fn pdf_with_system_fonts() {
     // still be running and the exporter would keep the legacy path.
     app.font_db = None;
     app.font_db_rx = None;
-    app.export_css = crate::PAPERBACK_STYLE.to_string();
+    app.export_css = PAPERBACK_STYLE.to_string();
     app.sheets[0].content = format!(
         "# Justified\n\n{}\n",
         "The quick brown fox jumps over the lazy dog, and the paragraph keeps \
@@ -804,10 +804,10 @@ fn write_docx_showcase() {
     // One file per stylesheet, so the same content can be compared in Word.
     let styles: [(&str, &str); 5] = [
         ("builtin", ""),
-        ("manuscript", crate::MANUSCRIPT_STYLE),
-        ("paperback", crate::PAPERBACK_STYLE),
+        ("manuscript", MANUSCRIPT_STYLE),
+        ("paperback", PAPERBACK_STYLE),
         ("professional", PROFESSIONAL_STYLE),
-        ("student", crate::STUDENT_STYLE),
+        ("student", STUDENT_STYLE),
     ];
     for (name, css) in styles {
         app.export_css = css.to_string();
@@ -831,7 +831,7 @@ fn craft_docx_opens_on_the_title_without_a_break() {
     // front of the document. The title must open it instead.
     let _storage = isolate_storage();
     let mut app = sample_app();
-    app.export_css = crate::MANUSCRIPT_STYLE.to_string();
+    app.export_css = MANUSCRIPT_STYLE.to_string();
     app.sheets[0].content = "# A heading\n\n## Section".to_string();
     let docx = app.export_docx_bytes(&[0]);
     let entries = parse_zip_deflate(&docx).expect("valid docx");

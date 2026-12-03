@@ -10,8 +10,9 @@ use super::{
     PaletteCommand, PaneFocus, PdfFamily, PresentAspect, PresentTab, PreviewCache, PreviewDoc,
     PreviewItem, ResolvedTheme, SavedLibrary, Section, SettingsTab, Sheet, SidebarSelection,
     SlideLayout, SmartFilter, Snapshot, StyleEditState, Tombstone, UpdateState, UpdateStatus,
-    WindowState, WritingApp, PROFESSIONAL_STYLE,
+    WindowState, WritingApp,
 };
+use crate::export::styles::{MANUSCRIPT_STYLE, PAPERBACK_STYLE, PROFESSIONAL_STYLE, STUDENT_STYLE};
 use crate::icons as icon;
 use crate::theme::desktop::omarchy_palette;
 use crate::ui::color::contrast_ratio;

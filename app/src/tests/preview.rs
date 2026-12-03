@@ -325,7 +325,7 @@ fn preview_font_falls_back_without_a_bound_family() {
         assert_eq!(app.preview_font(ctx, &el), egui::FontFamily::Proportional);
     });
     // The reported case parses as expected: Student asks for Times.
-    let student = ExportTheme::from_css(crate::STUDENT_STYLE);
+    let student = ExportTheme::from_css(STUDENT_STYLE);
     assert_eq!(student.body.family.as_deref(), Some("Times New Roman"));
 }
 
