@@ -1630,6 +1630,9 @@ struct SavedLibrary {
     selected_sheet: usize,
     #[serde(default)]
     selected_sheets: Vec<usize>,
+    /// Whether material sheets are grouped in the sheets list. Absent: on.
+    #[serde(default = "default_true")]
+    group_material: bool,
     /// Raw user-supplied CSS restyling exports. Empty = built-in style.
     #[serde(default)]
     export_css: String,
@@ -2343,6 +2346,9 @@ struct WritingApp {
     /// Session-only: resolved by UUID so reorders and merges cannot misjump.
     nav_back: Vec<String>,
     nav_forward: Vec<String>,
+    /// Whether material sheets are grouped in their own section of the
+    /// sheets list (persisted). On unless turned off.
+    group_material: bool,
     /// Raw user-supplied CSS restyling exports. Empty = built-in style.
     export_css: String,
     /// Display name of the loaded style (file name or "Built-in").
@@ -2527,6 +2533,14 @@ struct WritingApp {
     find_whole_word: bool,
     /// Treat the find text as a regular expression (session).
     find_regex: bool,
+    /// Search every sheet instead of the open one (session).
+    find_all_sheets: bool,
+    /// The replace row is open (session).
+    find_replace_open: bool,
+    /// Matches across sheets for the all-sheets scope: (sheet, start, end).
+    find_global: Vec<(usize, usize, usize)>,
+    /// Position in `find_global`.
+    find_global_index: usize,
     find_index: usize,
     find_matches: Vec<(usize, usize)>,
     find_scroll: bool,
@@ -4493,6 +4507,7 @@ impl WritingApp {
             selected_sheets: vec![0],
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
             export_author: String::new(),
@@ -4565,6 +4580,10 @@ impl WritingApp {
             find_case: false,
             find_whole_word: false,
             find_regex: false,
+            find_all_sheets: false,
+            find_replace_open: false,
+            find_global: Vec::new(),
+            find_global_index: 0,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -4688,6 +4707,7 @@ impl WritingApp {
             app.selection = saved.selection;
             app.selected_sheet = saved.selected_sheet;
             app.selected_sheets = saved.selected_sheets;
+            app.group_material = saved.group_material;
             app.export_css = saved.export_css;
             app.export_css_name = saved.export_css_name;
             app.export_author = saved.export_author;
@@ -9769,6 +9789,7 @@ blockquote {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: String::new(),
             export_author: String::new(),
@@ -10057,6 +10078,7 @@ blockquote {
             selection: self.selection,
             selected_sheet: self.selected_sheet,
             selected_sheets: self.selected_sheets.clone(),
+            group_material: self.group_material,
             export_css: self.export_css.clone(),
             export_css_name: self.export_css_name.clone(),
             export_author: self.export_author.clone(),
@@ -10305,6 +10327,7 @@ blockquote {
             selection: self.selection,
             selected_sheet: self.selected_sheet,
             selected_sheets: self.selected_sheets.clone(),
+            group_material: self.group_material,
             export_css: self.export_css.clone(),
             export_css_name: self.export_css_name.clone(),
             export_author: self.export_author.clone(),
@@ -10386,6 +10409,7 @@ blockquote {
                     selection: SidebarSelection::Filter(SmartFilter::All),
                     selected_sheet: 0,
                     selected_sheets: Vec::new(),
+                    group_material: true,
                     export_css: String::new(),
                     export_css_name: "Built-in".to_string(),
                     export_author: String::new(),
@@ -10569,6 +10593,7 @@ blockquote {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: String::new(),
             export_author: String::new(),
@@ -10752,6 +10777,7 @@ blockquote {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
             export_author: String::new(),
@@ -18650,6 +18676,7 @@ blockquote {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
             export_author: String::new(),
@@ -18727,6 +18754,10 @@ blockquote {
             find_case: false,
             find_whole_word: false,
             find_regex: false,
+            find_all_sheets: false,
+            find_replace_open: false,
+            find_global: Vec::new(),
+            find_global_index: 0,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -20496,6 +20527,7 @@ blockquote {
             selection: self.selection,
             selected_sheet: self.selected_sheet,
             selected_sheets: self.selected_sheets.clone(),
+            group_material: self.group_material,
             export_css: self.export_css.clone(),
             export_css_name: self.export_css_name.clone(),
             export_author: self.export_author.clone(),
@@ -23217,9 +23249,13 @@ blockquote {
 
     /// Select a find hit in the editor; the editor scrolls to it on paint.
     fn select_find_match(&mut self, ctx: &egui::Context, sel: usize) {
-        let Some(&(s, e)) = self.find_matches.get(self.find_index) else {
-            return;
-        };
+        if let Some(&(s, e)) = self.find_matches.get(self.find_index) {
+            self.select_editor_range(ctx, sel, s, e);
+        }
+    }
+
+    /// Select a character range in one sheet's editor.
+    fn select_editor_range(&mut self, ctx: &egui::Context, sel: usize, s: usize, e: usize) {
         let edit_id = self.editor_widget_id(sel);
         let mut state = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
         state
@@ -23229,6 +23265,21 @@ blockquote {
                 egui::text::CCursor::new(e),
             )));
         egui::TextEdit::store_state(ctx, edit_id, state);
+    }
+
+    /// Open the global match at `find_global_index`: switch sheets when the
+    /// match lives elsewhere, then select it.
+    fn select_global_find_match(&mut self, ctx: &egui::Context) {
+        let Some(&(sheet, start, end)) = self.find_global.get(self.find_global_index) else {
+            return;
+        };
+        if sheet != self.selected_sheet {
+            self.selection = SidebarSelection::Sheet(sheet);
+            self.selected_sheet = sheet;
+            self.selected_sheets = vec![sheet];
+            self.save_library();
+        }
+        self.select_editor_range(ctx, sheet, start, end);
     }
 
     /// Replace matches in `content` at char range `(s, e)` with
@@ -23354,11 +23405,16 @@ blockquote {
         self.find_undo = None;
         self.find_index = 0;
         self.find_scroll = false;
+        self.find_all_sheets = false;
+        self.find_replace_open = false;
+        self.find_global.clear();
+        self.find_global_index = 0;
         let edit_id = self.editor_widget_id(sel);
         ctx.memory_mut(|m| m.request_focus(edit_id));
     }
 
-    /// In-document find bar across the top of the editor.
+    /// In-document find bar: scope, count and named switches on two rows,
+    /// with the replace row opening on demand.
     fn show_find_bar(&mut self, ui: &mut egui::Ui) {
         let sel = self.selected_sheet;
         let content = self
@@ -23366,34 +23422,59 @@ blockquote {
             .get(sel)
             .map(|s| s.content.clone())
             .unwrap_or_default();
-        let (matches, bad_pattern) =
-            match Self::find_matches_with(&content, &self.find_query, &self.find_options_now()) {
-                Ok(m) => (m, false),
-                Err(_) => (Vec::new(), true),
+        let options = self.find_options_now();
+        let (bad_pattern, matches) =
+            match Self::find_matches_with(&content, &self.find_query, &options) {
+                Ok(m) => (false, m),
+                Err(_) => (true, Vec::new()),
             };
         self.find_matches = matches;
-        let n = self.find_matches.len();
-        if n > 0 {
-            self.find_index = self.find_index.min(n - 1);
+        // All-sheets scope: one flat list in reading order, capped.
+        if self.find_all_sheets && !bad_pattern && !self.find_query.trim().is_empty() {
+            let mut global = Vec::new();
+            'sheets: for (i, sheet) in self.sheets.iter().enumerate() {
+                if sheet.trashed {
+                    continue;
+                }
+                if let Ok(found) =
+                    Self::find_matches_with(&sheet.content, &self.find_query, &options)
+                {
+                    for (s, e) in found {
+                        global.push((i, s, e));
+                        if global.len() >= FIND_MATCH_LIMIT {
+                            break 'sheets;
+                        }
+                    }
+                }
+            }
+            self.find_global = global;
         } else {
-            self.find_index = 0;
+            self.find_global.clear();
         }
+        let all_scope = self.find_all_sheets;
+        let n = self.find_matches.len();
+        let total = if all_scope {
+            self.find_global.len()
+        } else {
+            self.find_matches.len()
+        };
+        if total == 0 {
+            self.find_index = 0;
+            self.find_global_index = 0;
+        } else {
+            self.find_index = self
+                .find_index
+                .min(self.find_matches.len().saturating_sub(1));
+            self.find_global_index = self.find_global_index.min(total - 1);
+        }
+
         let field = egui::Id::new("find_field");
         let replace_field = egui::Id::new("find_replace_field");
-        // The bar owns the keyboard while open, but Tab must still move
-        // between the two fields.
         let focused = ui.ctx().memory(|m| m.focused());
         if focused != Some(field) && focused != Some(replace_field) {
             ui.memory_mut(|m| m.request_focus(field));
         }
-        // Cmd+Z (no Shift): undo the last replace, but only when one is
-        // pending and the sheet is otherwise untouched — the find and
-        // replace fields keep their native undo the rest of the time.
-        // Matched against the raw key event (global modifiers aren't set
-        // by synthetic input) and consumed here, before the fields below,
-        // so they never see the keypress.
-        // This runs before the fields below so a consumed press never
-        // reaches them.
+        // Cmd+Z undoes the last replace while one is pending.
         let mut do_undo = false;
         ui.input(|i| {
             do_undo = i.raw.events.iter().any(|e| {
@@ -23413,39 +23494,54 @@ blockquote {
         if do_undo {
             ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
         }
+
         let mut go_prev = false;
         let mut go_next = false;
         let mut do_replace = false;
         let mut do_replace_all = false;
         let mut close = false;
+        let mut scope_changed = false;
+
+        // Row 1: the query, where we are, and movement.
         ui.horizontal(|ui| {
+            let query_width = (ui.available_width() - 190.0).clamp(140.0, 320.0);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.find_query)
                     .id(field)
-                    .hint_text("Find in sheet")
-                    .desired_width(280.0),
+                    .hint_text(if all_scope {
+                        "Find in all sheets"
+                    } else {
+                        "Find in sheet"
+                    })
+                    .desired_width(query_width),
             );
             if resp.changed() {
                 self.find_index = 0;
+                self.find_global_index = 0;
                 self.find_scroll = true;
             }
-            let count = if self.find_query.trim().is_empty() {
+            let position = if self.find_query.trim().is_empty() {
                 String::new()
             } else if bad_pattern {
                 "Bad pattern".to_string()
-            } else if n == 0 {
+            } else if total == 0 {
                 "No matches".to_string()
             } else {
-                format!("{} of {}", self.find_index + 1, n)
+                let index = if all_scope {
+                    self.find_global_index
+                } else {
+                    self.find_index
+                };
+                format!("{} of {total}", index + 1)
             };
-            ui.label(RichText::new(count).small().color(if bad_pattern {
+            ui.label(RichText::new(position).small().color(if bad_pattern {
                 self.theme.accent()
             } else {
                 self.theme.text_dim()
             }));
             if ui
                 .add_enabled(
-                    n > 0,
+                    total > 0,
                     egui::Button::new(RichText::new(icon::ARROW_UP).size(14.0)),
                 )
                 .on_hover_text("Previous match (Shift+Enter)")
@@ -23455,7 +23551,7 @@ blockquote {
             }
             if ui
                 .add_enabled(
-                    n > 0,
+                    total > 0,
                     egui::Button::new(RichText::new(icon::ARROW_DOWN).size(14.0)),
                 )
                 .on_hover_text("Next match (Enter)")
@@ -23463,83 +23559,165 @@ blockquote {
             {
                 go_next = true;
             }
-            let case = self.find_case;
-            if ui
-                .selectable_label(case, "Aa")
-                .on_hover_text("Match case")
-                .clicked()
-            {
-                self.find_case = !case;
-                self.find_scroll = true;
-            }
-            if ui
-                .selectable_label(self.find_whole_word, "ab|")
-                .on_hover_text("Whole words only")
-                .clicked()
-            {
-                self.find_whole_word = !self.find_whole_word;
-                self.find_index = 0;
-                self.find_scroll = true;
-            }
-            if ui
-                .selectable_label(self.find_regex, ".*")
-                .on_hover_text("Regular expression (groups expand in Replace: $1)")
-                .clicked()
-            {
-                self.find_regex = !self.find_regex;
-                self.find_index = 0;
-                self.find_scroll = true;
-            }
             if ui.small_button("×").on_hover_text("Close (Esc)").clicked() {
                 close = true;
             }
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let shift = ui.input(|i| i.modifiers.shift);
-            if enter && shift {
-                go_prev = true;
-            } else if enter {
-                go_next = true;
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                close = true;
-            }
         });
+
+        // Row 2: scope, then each switch named.
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.find_replace)
-                    .id(replace_field)
-                    .hint_text("Replace with")
-                    .desired_width(280.0),
+            ui.label(
+                RichText::new("Search in")
+                    .size(9.5)
+                    .color(self.theme.text_faint()),
             );
-            if ui
-                .add_enabled(n > 0, egui::Button::new("Replace"))
-                .on_hover_text("Replace the current match and move to the next (⌘Z undoes)")
-                .clicked()
-            {
-                do_replace = true;
+            egui::Frame::new()
+                .fill(self.theme.bg_sheets_header())
+                .corner_radius(5.0)
+                .inner_margin(egui::Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (label, all) in [("This sheet", false), ("All sheets", true)] {
+                        let on = self.find_all_sheets == all;
+                        let button =
+                            egui::Button::new(RichText::new(label).size(9.5).color(if on {
+                                self.theme.accent()
+                            } else {
+                                self.theme.text_dim()
+                            }))
+                            .frame(on)
+                            .fill(if on {
+                                self.theme.accent_soft()
+                            } else {
+                                Color32::TRANSPARENT
+                            });
+                        if ui
+                            .add_sized([66.0, 22.0], button)
+                            .on_hover_text(if all {
+                                "Search every sheet"
+                            } else {
+                                "Search the open sheet"
+                            })
+                            .clicked()
+                            && !on
+                        {
+                            self.find_all_sheets = all;
+                            self.find_index = 0;
+                            self.find_global_index = 0;
+                            self.find_scroll = true;
+                            scope_changed = true;
+                        }
+                    }
+                });
+            for (label, on, tip) in [
+                ("Aa  Case", self.find_case, "Match case"),
+                ("ab|  Word", self.find_whole_word, "Whole words only"),
+                (
+                    ".*  Regex",
+                    self.find_regex,
+                    "Regular expression (groups expand in Replace: $1)",
+                ),
+            ] {
+                if ui
+                    .selectable_label(on, RichText::new(label).size(9.5))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    if label.starts_with("Aa") {
+                        self.find_case = !on;
+                    } else if label.starts_with("ab|") {
+                        self.find_whole_word = !on;
+                    } else {
+                        self.find_regex = !on;
+                    }
+                    self.find_index = 0;
+                    self.find_global_index = 0;
+                    self.find_scroll = true;
+                }
             }
-            if ui
-                .add_enabled(n > 0, egui::Button::new("Replace all"))
-                .on_hover_text("Replace every match in this sheet (⌘Z undoes)")
-                .clicked()
-            {
-                do_replace_all = true;
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .selectable_label(self.find_replace_open, "Replace…")
+                    .on_hover_text("Show the replace row")
+                    .clicked()
+                {
+                    self.find_replace_open = !self.find_replace_open;
+                }
+            });
         });
-        if go_prev && n > 0 {
-            self.find_index = self.find_index.checked_sub(1).unwrap_or(n - 1);
-            self.select_find_match(ui.ctx(), sel);
+
+        // Row 3 (on demand): replacement. It works in one sheet at a time.
+        if self.find_replace_open {
+            ui.horizontal(|ui| {
+                let replace_width = (ui.available_width() - 200.0).clamp(140.0, 320.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.find_replace)
+                        .id(replace_field)
+                        .hint_text("Replace with")
+                        .desired_width(replace_width),
+                );
+                let ready = !all_scope && total > 0;
+                if ui
+                    .add_enabled(ready, egui::Button::new("Replace"))
+                    .on_hover_text(if all_scope {
+                        "Replace works in one sheet; choose This sheet"
+                    } else {
+                        "Replace the current match and move to the next (⌘Z undoes)"
+                    })
+                    .clicked()
+                {
+                    do_replace = true;
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Replace all"))
+                    .on_hover_text(if all_scope {
+                        "Replace works in one sheet; choose This sheet"
+                    } else {
+                        "Replace every match in this sheet (⌘Z undoes)"
+                    })
+                    .clicked()
+                {
+                    do_replace_all = true;
+                }
+            });
+        }
+
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let shift = ui.input(|i| i.modifiers.shift);
+        if enter && shift {
+            go_prev = true;
+        } else if enter {
+            go_next = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+
+        if (go_prev || go_next) && total > 0 {
+            if all_scope {
+                self.find_global_index = if go_prev {
+                    self.find_global_index.checked_sub(1).unwrap_or(total - 1)
+                } else {
+                    (self.find_global_index + 1) % total
+                };
+                self.select_global_find_match(ui.ctx());
+            } else if n > 0 {
+                self.find_index = if go_prev {
+                    self.find_index.checked_sub(1).unwrap_or(n - 1)
+                } else {
+                    (self.find_index + 1) % n
+                };
+                self.select_find_match(ui.ctx(), sel);
+            }
             self.find_scroll = true;
         }
-        if go_next && n > 0 {
-            self.find_index = (self.find_index + 1) % n;
-            self.select_find_match(ui.ctx(), sel);
-            self.find_scroll = true;
+        if scope_changed && all_scope && total > 0 {
+            self.select_global_find_match(ui.ctx());
         }
-        if do_replace && n > 0 {
+        if do_replace && !all_scope && n > 0 {
             self.do_find_replace(ui.ctx(), sel, false);
         }
-        if do_replace_all && n > 0 {
+        if do_replace_all && !all_scope && n > 0 {
             self.do_find_replace(ui.ctx(), sel, true);
         }
         if do_undo {
@@ -31764,177 +31942,115 @@ impl eframe::App for WritingApp {
                     }),
             )
             .show_animated_inside(ui, !self.zen_mode && !self.present_window_open, |ui| {
-                let header_rect = ui.available_rect_before_wrap();
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    // Visible pane switcher: library + sheets + editor,
-                    // sheets + editor, or the editor alone.
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let narrow_dashboard =
                         self.dashboard_open() && ui.ctx().viewport_rect().width() < 1100.0;
-                    let pane_mode = if !self.sheets_visible {
-                        2u8
-                    } else if !self.library_visible {
-                        1u8
-                    } else {
-                        0u8
-                    };
+                    // Panes as one segmented control: each halves a toggle, so
+                    // both off is the editor-only view.
                     egui::Frame::new()
                         .fill(self.theme.bg_sheets_header())
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::ZERO)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for (mode, glyph, tip) in [
-                                (0u8, icon::SIDEBAR, "Library, sheets, editor"),
-                                (1u8, icon::LIST_DASHES, "Sheets and editor"),
-                                (2u8, icon::TEXT_AA, "Editor only"),
+                            for (label, shown, tip) in [
+                                ("Library", self.library_visible, "library pane"),
+                                ("Sheets", self.sheets_visible, "sheets pane"),
                             ] {
-                                let active = !narrow_dashboard && pane_mode == mode;
-                                let button = egui::Button::new(
-                                    RichText::new(glyph).size(16.0).color(if active {
-                                        self.theme.accent()
+                                egui::Frame::new()
+                                    .fill(if shown {
+                                        self.theme.accent_soft()
                                     } else {
-                                        self.theme.text_dim()
-                                    }),
-                                )
-                                .frame(active)
-                                .fill(if active {
-                                    self.theme.accent_soft()
-                                } else {
-                                    Color32::TRANSPARENT
-                                });
-                                if ui
-                                    .add_sized([28.0, 28.0], button)
-                                    .on_hover_text(hint_cmd(
-                                        ui.ctx(),
-                                        tip,
-                                        match mode {
-                                            0 => egui::Key::Num1,
-                                            1 => egui::Key::Num2,
-                                            _ => egui::Key::Num3,
-                                        },
-                                    ))
-                                    .clicked()
-                                {
-                                    if narrow_dashboard {
-                                        self.close_dashboard();
-                                    }
-                                    self.library_visible = mode == 0;
-                                    self.sheets_visible = mode <= 1;
-                                    self.save_library();
-                                }
+                                        Color32::TRANSPARENT
+                                    })
+                                    .corner_radius(5.0)
+                                    .inner_margin(egui::Margin::ZERO)
+                                    .show(ui, |ui| {
+                                        let button = egui::Button::new(
+                                            RichText::new(label).size(10.5).color(if shown {
+                                                self.theme.accent()
+                                            } else {
+                                                self.theme.text_dim()
+                                            }),
+                                        )
+                                        .frame(false);
+                                        if ui
+                                            .add_sized([52.0, 24.0], button)
+                                            .on_hover_text(format!("Show or hide the {tip}"))
+                                            .clicked()
+                                        {
+                                            if narrow_dashboard {
+                                                self.close_dashboard();
+                                            }
+                                            if label == "Library" {
+                                                self.library_visible = !self.library_visible;
+                                            } else {
+                                                self.sheets_visible = !self.sheets_visible;
+                                            }
+                                            self.save_library();
+                                        }
+                                    });
                             }
                         });
-                    // Split editor toggle.
-                    if Self::header_button(
-                        ui,
-                        RichText::new(icon::COLUMNS)
-                            .size(16.0)
-                            .color(if self.split_open {
-                                self.theme.accent()
-                            } else {
-                                self.theme.text_dim()
-                            }),
-                    )
-                    .on_hover_text(hint_cmd_alt(
-                        ui.ctx(),
-                        if self.split_open {
-                            "Close split editor"
+                    // One search: the command palette behind a field-shaped
+                    // button, so it reads as search without being a second
+                    // focus trap.
+                    let search_w = (ui.available_width() * 0.36).clamp(180.0, 340.0);
+                    let (search_rect, search_resp) =
+                        ui.allocate_exact_size(egui::vec2(search_w, 26.0), egui::Sense::click());
+                    let search_lit = search_resp.hovered();
+                    ui.painter()
+                        .rect_filled(search_rect, 6.0, self.theme.bg_sheets_header());
+                    ui.painter().text(
+                        egui::pos2(search_rect.left() + 9.0, search_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{}  Search", icon::MAGNIFYING_GLASS),
+                        FontId::proportional(11.0),
+                        if search_lit {
+                            self.theme.text_bright()
                         } else {
-                            "Split editor"
+                            self.theme.text_faint()
                         },
-                        egui::Key::S,
-                    ))
-                    .clicked()
-                    {
-                        self.toggle_split();
+                    );
+                    ui.painter().text(
+                        egui::pos2(search_rect.right() - 8.0, search_rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        Self::shortcut_label(
+                            ui.ctx(),
+                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                            egui::Key::P,
+                        ),
+                        FontId::proportional(9.5),
+                        self.theme.text_faint(),
+                    );
+                    if search_resp.clicked() || key_search {
+                        self.search_open = true;
+                        self.search_focus = true;
                     }
-                    // Back/forward between recently visited sheets.
-                    let back_enabled = !self.nav_back.is_empty();
-                    if ui
-                        .add_enabled(
-                            back_enabled,
-                            egui::Button::new(RichText::new(icon::ARROW_LEFT).size(16.0).color(
-                                if back_enabled {
-                                    self.theme.text_main()
-                                } else {
-                                    self.theme.text_faint()
-                                },
-                            ))
-                            .frame(false)
-                            .min_size(egui::vec2(28.0, 28.0)),
-                        )
-                        .on_hover_text("Back to the previous sheet")
-                        .clicked()
-                    {
-                        self.navigate_back();
+                    if key_new {
+                        self.create_sheet();
                     }
-                    let forward_enabled = !self.nav_forward.is_empty();
-                    if ui
-                        .add_enabled(
-                            forward_enabled,
-                            egui::Button::new(RichText::new(icon::ARROW_RIGHT).size(16.0).color(
-                                if forward_enabled {
-                                    self.theme.text_main()
-                                } else {
-                                    self.theme.text_faint()
-                                },
-                            ))
-                            .frame(false)
-                            .min_size(egui::vec2(28.0, 28.0)),
-                        )
-                        .on_hover_text("Forward to the next sheet")
-                        .clicked()
-                    {
-                        self.navigate_forward();
+                    if key_settings {
+                        self.settings_open = !self.settings_open;
                     }
-                    if self.sheets_visible {
-                        // Middle column — over the Sheets list (~290 wide)
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(282.0, 28.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                if Self::header_button(
-                                    ui,
-                                    RichText::new(icon::MAGNIFYING_GLASS).size(17.0),
-                                )
-                                .on_hover_text(hint(
-                                    ui.ctx(),
-                                    "Command palette",
-                                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                                    egui::Key::P,
-                                ))
-                                .clicked()
-                                    || key_search
-                                {
-                                    if self.search_open {
-                                        self.search_open = false;
-                                        self.search_query.clear();
-                                    } else {
-                                        self.search_open = true;
-                                        self.search_focus = true;
-                                    }
-                                }
-                                if Self::header_button(
-                                    ui,
-                                    RichText::new(icon::FILE_PLUS).size(17.0),
-                                )
-                                .on_hover_text(hint_cmd(ui.ctx(), "New sheet", egui::Key::N))
-                                .clicked()
-                                    || key_new
-                                {
-                                    self.create_sheet();
-                                }
-                            },
-                        );
-                        ui.separator();
+                    if key_goals {
+                        if self.goals_visible {
+                            self.close_dashboard();
+                        } else {
+                            self.open_dashboard_overview();
+                        }
                     }
-                    // Right column — over the editor, right-aligned like the original
+                    if key_export {
+                        self.show_export_popover = !self.show_export_popover;
+                    }
+                    if key_present {
+                        self.toggle_present();
+                    }
+                    // Named actions on the right; everything occasional folds
+                    // into one menu.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // First in a right-to-left row renders at the far
-                        // right edge: Settings lives there, goals next to it.
-                        // A red dot marks an available app update.
-                        let gear = Self::header_button(ui, RichText::new(icon::GEAR).size(17.0))
+                        let gear = Self::header_button(ui, RichText::new(icon::GEAR).size(16.0))
                             .on_hover_text(hint_cmd(ui.ctx(), "Settings", egui::Key::Comma));
                         if matches!(self.update_state.status, UpdateStatus::Available { .. }) {
                             ui.painter().circle_filled(
@@ -31943,69 +32059,82 @@ impl eframe::App for WritingApp {
                                 Color32::from_rgb(220, 60, 60),
                             );
                         }
-                        if gear.clicked() || key_settings {
+                        if gear.clicked() {
                             self.settings_open = !self.settings_open;
                         }
-                        if !self.conflict_pairs().is_empty() {
-                            let n = self.conflict_pairs().len();
-                            if Self::header_button(
-                                ui,
-                                RichText::new(icon::CLOUD_WARNING).size(17.0),
-                            )
-                            .on_hover_text(if n == 1 {
-                                "1 sync conflict to review".to_string()
-                            } else {
-                                format!("{n} sync conflicts to review")
-                            })
-                            .clicked()
+                        ui.menu_button(RichText::new("⋯").size(15.0), |ui| {
+                            if ui.button("New sheet").clicked() {
+                                self.create_sheet();
+                                ui.close();
+                            }
+                            if ui.button("Split editor").clicked() {
+                                self.toggle_split();
+                                ui.close();
+                            }
+                            let can_back = !self.nav_back.is_empty();
+                            if ui
+                                .add_enabled(can_back, egui::Button::new("Back"))
+                                .clicked()
+                            {
+                                self.navigate_back();
+                                ui.close();
+                            }
+                            let can_forward = !self.nav_forward.is_empty();
+                            if ui
+                                .add_enabled(can_forward, egui::Button::new("Forward"))
+                                .clicked()
+                            {
+                                self.navigate_forward();
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Sheet details").clicked() {
+                                if self.goals_visible {
+                                    self.close_dashboard();
+                                } else {
+                                    self.open_dashboard_overview();
+                                }
+                                ui.close();
+                            }
+                            let conflicts = self.conflict_pairs().len();
+                            if conflicts > 0
+                                && ui
+                                    .button(if conflicts == 1 {
+                                        "1 sync conflict…".to_string()
+                                    } else {
+                                        format!("{conflicts} sync conflicts…")
+                                    })
+                                    .clicked()
                             {
                                 self.show_conflicts = true;
+                                ui.close();
                             }
-                        }
-                        if Self::header_button(ui, RichText::new(icon::TARGET).size(17.0))
-                            .on_hover_text(hint_cmd(ui.ctx(), "Sheet details", egui::Key::G))
-                            .clicked()
-                            || key_goals
-                        {
-                            if self.goals_visible {
-                                self.close_dashboard();
-                            } else {
-                                self.open_dashboard_overview();
+                            ui.separator();
+                            if ui.button("Check for updates").clicked() {
+                                self.run_palette_command(ui.ctx(), PaletteCommand::CheckUpdates);
+                                ui.close();
                             }
-                        }
-                        if Self::header_button(ui, RichText::new(icon::EXPORT).size(17.0))
-                            .on_hover_text(hint_cmd(ui.ctx(), "Share / export", egui::Key::E))
-                            .clicked()
-                            || key_export
-                        {
-                            self.show_export_popover = !self.show_export_popover;
-                        }
-                        if Self::header_button(ui, RichText::new(icon::PRESENTATION).size(17.0))
+                        });
+                        let present = ui
+                            .add(egui::Button::new(RichText::new("Present").size(10.5)))
                             .on_hover_text(if self.present_window_open {
                                 "End presentation".to_string()
                             } else {
                                 hint_cmd(ui.ctx(), "Present", egui::Key::P)
-                            })
-                            .clicked()
-                            || key_present
-                        {
+                            });
+                        if present.clicked() {
                             self.toggle_present();
+                        }
+                        let export = ui
+                            .add(egui::Button::new(
+                                RichText::new(format!("Export  {}", icon::CARET_DOWN)).size(10.5),
+                            ))
+                            .on_hover_text(hint_cmd(ui.ctx(), "Share / export", egui::Key::E));
+                        if export.clicked() {
+                            self.show_export_popover = !self.show_export_popover;
                         }
                     });
                 });
-                if let Some(sheet) = self.sheets.get(self.selected_sheet) {
-                    let mut title = Self::inferred_title(&sheet.content);
-                    if title.chars().count() > 64 {
-                        title = title.chars().take(63).collect::<String>() + "…";
-                    }
-                    ui.painter().text(
-                        header_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        title,
-                        FontId::proportional(12.5),
-                        self.theme.text_main(),
-                    );
-                }
             });
 
         if key_sidebars {
@@ -32922,12 +33051,83 @@ impl eframe::App for WritingApp {
                                                 self.create_sheet();
                                             }
                                         }
+                                        // Sort and grouping, named where they apply.
+                                        let sort_group = match self.selection {
+                                            SidebarSelection::Group(g) => Some(g),
+                                            SidebarSelection::Sheet(s) => {
+                                                self.sheets.get(s).and_then(|sh| sh.group)
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(g) = sort_group {
+                                            let sort = self.group_style(g).sort;
+                                            let label = match sort {
+                                                GroupSort::Manual => "Manual",
+                                                GroupSort::Title => "Title",
+                                                GroupSort::Modified => "Edited",
+                                                GroupSort::Created => "Created",
+                                            };
+                                            let grouped = self.group_material;
+                                            ui.menu_button(
+                                                RichText::new(format!(
+                                                    "Group  {}",
+                                                    icon::CARET_DOWN
+                                                ))
+                                                .size(9.5)
+                                                .color(self.theme.text_faint()),
+                                                |ui| {
+                                                    if ui
+                                                        .selectable_label(!grouped, "No grouping")
+                                                        .clicked()
+                                                    {
+                                                        self.group_material = false;
+                                                        self.save_library();
+                                                        ui.close();
+                                                    }
+                                                    if ui
+                                                        .selectable_label(grouped, "Material")
+                                                        .clicked()
+                                                    {
+                                                        self.group_material = true;
+                                                        self.save_library();
+                                                        ui.close();
+                                                    }
+                                                },
+                                            );
+                                            ui.menu_button(
+                                                RichText::new(format!(
+                                                    "{label}  {}",
+                                                    icon::CARET_DOWN
+                                                ))
+                                                .size(9.5)
+                                                .color(self.theme.text_faint()),
+                                                |ui| {
+                                                    for option in [
+                                                        GroupSort::Manual,
+                                                        GroupSort::Title,
+                                                        GroupSort::Modified,
+                                                        GroupSort::Created,
+                                                    ] {
+                                                        if ui
+                                                            .selectable_label(
+                                                                sort == option,
+                                                                option.title(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.set_group_sort(g, option);
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        }
                                     },
                                 );
                             });
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                let search_width = (ui.available_width() - 110.0).max(80.0);
+                                let search_width = (ui.available_width() - 28.0).max(80.0);
                                 let search = ui.add(
                                     egui::TextEdit::singleline(&mut self.search_query)
                                         .hint_text(format!("Search {context_name}"))
@@ -32951,37 +33151,6 @@ impl eframe::App for WritingApp {
                                 }
                                 if search.changed() {
                                     self.search_cursor = 0;
-                                }
-                                if let SidebarSelection::Group(g) = self.selection {
-                                    let sort = self.group_style(g).sort;
-                                    ui.menu_button(
-                                        RichText::new(format!(
-                                            "{}  Sort {}",
-                                            icon::SORT_ASCENDING,
-                                            sort.title().to_lowercase()
-                                        ))
-                                        .size(9.5)
-                                        .color(self.theme.text_faint()),
-                                        |ui| {
-                                            for option in [
-                                                GroupSort::Manual,
-                                                GroupSort::Title,
-                                                GroupSort::Modified,
-                                                GroupSort::Created,
-                                            ] {
-                                                if ui
-                                                    .selectable_label(
-                                                        sort == option,
-                                                        option.title(),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.set_group_sort(g, option);
-                                                    ui.close();
-                                                }
-                                            }
-                                        },
-                                    );
                                 }
                             });
                         });
@@ -33033,7 +33202,7 @@ impl eframe::App for WritingApp {
                     let mut pick_toggle = false;
                     // Material sheets sit in their own section at the end of
                     // the list. Search and Trash keep the plain result order.
-                    let grouped_material = !searching && !in_trash;
+                    let grouped_material = self.group_material && !searching && !in_trash;
                     let display_visible: Vec<usize> = if grouped_material {
                         visible
                             .iter()
@@ -33132,79 +33301,69 @@ impl eframe::App for WritingApp {
                             let render_card = |ui: &mut egui::Ui| {
                                 egui::Frame::new()
                                     .fill(bg)
-                                    .corner_radius(10.0)
+                                    .corner_radius(8.0)
                                     .inner_margin(egui::Margin {
-                                        left: 14,
+                                        left: 12,
                                         right: 12,
-                                        top: 11,
-                                        bottom: 10,
+                                        top: 7,
+                                        bottom: 7,
                                     })
                                     .outer_margin(egui::Margin {
                                         left: 8,
                                         right: 8,
-                                        top: 3,
-                                        bottom: 3,
+                                        top: 1,
+                                        bottom: 1,
                                     })
                                     .show(ui, |ui| {
-                                        // The frame's own margins (14+12
-                                        // inner, 8+8 outer) come out of the
-                                        // row width. Subtracting less than
-                                        // all 42 made every card 2px wider
-                                        // than the list; over a long book
-                                        // that compounds into a wide gap
-                                        // between the list and the editor.
-                                        const CARD_CHROME: f32 = 42.0;
+                                        // 12+12 inner and 8+8 outer come out of
+                                        // the row width; subtract all of it.
+                                        const CARD_CHROME: f32 = 40.0;
                                         ui.set_min_width(width - CARD_CHROME);
                                         ui.set_max_width(width - CARD_CHROME);
                                         ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            ui.label(
-                                                RichText::new(display_title.clone())
-                                                    .strong()
-                                                    .size(16.5)
-                                                    .color(self.theme.text_bright()),
-                                            );
-                                            ui.label(
-                                                RichText::new(preview.clone())
-                                                    .size(12.5)
-                                                    .color(self.theme.text_faint()),
-                                            );
-                                            ui.add_space(2.0);
+                                            ui.spacing_mut().item_spacing.y = 2.0;
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new({
-                                                        let mut meta = format!(
-                                                            "{words} words  ·  {} {reading} min",
-                                                            icon::CLOCK
-                                                        );
-                                                        if favorite {
-                                                            meta = format!("{} {meta}", icon::STAR);
-                                                        }
-                                                        if material {
-                                                            meta.push_str(" · Material");
-                                                        }
-                                                        meta
-                                                    })
-                                                    .size(10.0)
-                                                    .color(if material {
-                                                        self.theme.accent()
-                                                    } else {
-                                                        self.theme.text_dim()
-                                                    }),
+                                                    RichText::new(display_title.clone())
+                                                        .strong()
+                                                        .size(12.5)
+                                                        .color(self.theme.text_bright()),
                                                 );
+                                                let mut meta =
+                                                    format!("{words} words · {reading} min");
+                                                if favorite {
+                                                    meta = format!("{} {meta}", icon::STAR);
+                                                }
+                                                if material {
+                                                    meta.push_str(" · Material");
+                                                }
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
                                                         ui.label(
-                                                            RichText::new(age.clone())
-                                                                .size(10.0)
-                                                                .color(self.theme.text_faint()),
+                                                            RichText::new(meta).size(9.5).color(
+                                                                if material {
+                                                                    self.theme.accent()
+                                                                } else {
+                                                                    self.theme.text_dim()
+                                                                },
+                                                            ),
                                                         );
                                                     },
                                                 );
                                             });
+                                            // One line, cut at the pane edge: the
+                                            // preview is how a sheet is recognised.
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(preview.clone())
+                                                        .size(10.5)
+                                                        .color(self.theme.text_faint()),
+                                                )
+                                                .truncate(),
+                                            );
                                         });
                                     })
                                     .response
@@ -33212,7 +33371,7 @@ impl eframe::App for WritingApp {
                             // One click-and-drag interaction for the whole card,
                             // so egui applies its press-then-decide grace:
                             // plain clicks select, real drags reorder.
-                            let card_resp = render_card(ui);
+                            let card_resp = render_card(ui).on_hover_text(format!("Edited {age}"));
                             let card_rect = card_resp.rect;
                             if selected {
                                 ui.painter().rect_filled(
@@ -33982,6 +34141,7 @@ mod tests {
             selected_sheets: vec![0],
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
             export_author: String::new(),
@@ -34058,6 +34218,10 @@ mod tests {
             find_case: false,
             find_whole_word: false,
             find_regex: false,
+            find_all_sheets: false,
+            find_replace_open: false,
+            find_global: Vec::new(),
+            find_global_index: 0,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -34831,6 +34995,7 @@ mod tests {
             selection: app.selection,
             selected_sheet: app.selected_sheet,
             selected_sheets: app.selected_sheets.clone(),
+            group_material: true,
             export_css: app.export_css.clone(),
             export_css_name: app.export_css_name.clone(),
             export_author: String::new(),
@@ -35683,6 +35848,7 @@ mod tests {
             selection: SidebarSelection::Group(1),
             selected_sheet: 1,
             selected_sheets: vec![1],
+            group_material: true,
             export_css: String::new(),
             export_css_name: "Built-in".to_string(),
             export_author: String::new(),
@@ -35759,6 +35925,10 @@ mod tests {
             find_case: false,
             find_whole_word: false,
             find_regex: false,
+            find_all_sheets: false,
+            find_replace_open: false,
+            find_global: Vec::new(),
+            find_global_index: 0,
             find_index: 0,
             find_matches: Vec::new(),
             find_scroll: false,
@@ -41100,6 +41270,7 @@ mod tests {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: String::new(),
             export_author: String::new(),
@@ -41429,6 +41600,7 @@ mod tests {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: String::new(),
             export_author: String::new(),
@@ -41593,6 +41765,7 @@ mod tests {
             selection: SidebarSelection::Filter(SmartFilter::All),
             selected_sheet: 0,
             selected_sheets: Vec::new(),
+            group_material: true,
             export_css: String::new(),
             export_css_name: String::new(),
             export_author: String::new(),
@@ -41854,7 +42027,10 @@ mod tests {
         harness.run();
         harness.run();
 
-        // Replace applies to the first match and moves on.
+        // The replace row opens on demand; Replace applies to the first
+        // match and moves on.
+        harness.get_by_label("Replace…").click();
+        harness.run();
         harness.get_by_label("Replace").click();
         harness.run();
         harness.run();
