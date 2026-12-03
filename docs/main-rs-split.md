@@ -284,3 +284,6 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 5e | `src/app/{conflicts,sync}.rs` | 769 | fmt, clippy, 315 tests |
 | 5f | `src/app/{grammar,history}.rs` | 978 | fmt, clippy, 315 tests |
 | 5g | `src/app/{editing,find}.rs` | 1,823 | fmt, clippy, 315 tests |
+| 5h | `src/app/{stats,onboarding,menus,search,links,prefs}.rs` | 1,963 | fmt, clippy, 315 tests |
+| 5i | `src/app/{settings,dashboard,keywords,theme_editor}.rs` + export popover | 3,857 | fmt, clippy, 315 tests |
+| 5j | export job, table editor, editor chrome, present images | 1,490 | fmt, clippy, 315 tests |
