@@ -252,3 +252,9 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
   their own directory later.
 * The `craft_*` export builders are pure enough to become `export/docx/` and
   `export/pdf/` directories on a third pass, if they keep growing.
+
+## Ledger
+
+| Step | Module | Lines moved | Checks |
+| --- | --- | --- | --- |
+| 1a | `src/tests/mod.rs` | 9,733 | fmt, clippy, 315 tests, screenshot |
