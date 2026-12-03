@@ -3,16 +3,17 @@
 //! sit in the module for the part of the app they exercise.
 
 use super::{
-    contrast_ratio, default_editor_font_size, default_scroll_speed, flatten_over, grammar,
-    new_group_id, new_sheet_id, omarchy_palette, pdf_family_for, review_chip_colors, tinted_badge,
-    AppTheme, AttachedImage, Block, Color32, ConfirmDelete, DropZone, ExportAlign, ExportFormat,
-    ExportTheme, FocusScope, GdriveSync, GrammarState, Group, GroupSort, GroupStyle, MarkupKind,
-    MergeReport, OutlineEntry, PaletteCommand, PaneFocus, PdfFamily, PresentAspect, PresentTab,
-    PreviewCache, PreviewDoc, PreviewItem, ResolvedTheme, SavedLibrary, Section, SettingsTab,
-    Sheet, SidebarSelection, SlideLayout, SmartFilter, Snapshot, StyleEditState, Tombstone,
-    UpdateState, UpdateStatus, WindowState, WritingApp, PROFESSIONAL_STYLE,
+    default_editor_font_size, default_scroll_speed, flatten_over, grammar, new_group_id,
+    new_sheet_id, omarchy_palette, pdf_family_for, review_chip_colors, tinted_badge, AppTheme,
+    AttachedImage, Block, Color32, ConfirmDelete, DropZone, ExportAlign, ExportFormat, ExportTheme,
+    FocusScope, GdriveSync, GrammarState, Group, GroupSort, GroupStyle, MarkupKind, MergeReport,
+    OutlineEntry, PaletteCommand, PaneFocus, PdfFamily, PresentAspect, PresentTab, PreviewCache,
+    PreviewDoc, PreviewItem, ResolvedTheme, SavedLibrary, Section, SettingsTab, Sheet,
+    SidebarSelection, SlideLayout, SmartFilter, Snapshot, StyleEditState, Tombstone, UpdateState,
+    UpdateStatus, WindowState, WritingApp, PROFESSIONAL_STYLE,
 };
 use crate::icons as icon;
+use crate::ui::color::contrast_ratio;
 use std::time::{Duration, SystemTime};
 
 mod editor;

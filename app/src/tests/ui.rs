@@ -1017,11 +1017,11 @@ fn readable_group_color_meets_contrast_on_light_and_dark() {
     let light_bg = egui::Color32::from_rgb(0xf7, 0xf4, 0xef);
     let gold = egui::Color32::from_rgb(0xe5, 0xc0, 0x7b);
     let fixed = crate::readable_group_color(gold, light_bg);
-    assert!(crate::contrast_ratio(fixed, light_bg) >= 4.5);
+    assert!(contrast_ratio(fixed, light_bg) >= 4.5);
     let dark_bg = egui::Color32::from_rgb(0x1e, 0x1e, 0x22);
     let gray = egui::Color32::from_rgb(0x8a, 0x93, 0xa6);
     let fixed = crate::readable_group_color(gray, dark_bg);
-    assert!(crate::contrast_ratio(fixed, dark_bg) >= 4.5);
+    assert!(contrast_ratio(fixed, dark_bg) >= 4.5);
 }
 
 #[test]
