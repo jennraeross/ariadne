@@ -270,3 +270,9 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 2i | `src/fonts.rs` | 413 | fmt, clippy, 315 tests |
 | 2j | `src/export/styles.rs` | 374 | fmt, clippy, 315 tests |
 | 2k | `src/model/{editor,library,templates}.rs` | 612 | fmt, clippy, 315 tests |
+| 3a | `src/export/{html,rtf,markdown}.rs` | 707 | fmt, clippy, 315 tests |
+| 3b | `src/export/{pdf,present_pdf}.rs` | 1,902 | fmt, clippy, 315 tests |
+| 3c | `src/export/pptx.rs` | 901 | fmt, clippy, 315 tests |
+| 3d | `src/export/docx.rs` | 661 | fmt, clippy, 315 tests |
+| 3e | `src/export/worker.rs` | 441 | fmt, clippy, 315 tests |
+| 3f | `src/theme/export.rs` | 875 | fmt, clippy, 315 tests |
