@@ -1,13 +1,13 @@
 //! Export workers: the headless app a background export runs in, the
 //! presentation export job, and writing the bytes to the user's chosen file.
 
-use egui::Vec2;
+use egui::{Color32, Vec2};
 
 use crate::{
     default_scroll_speed, AppTheme, AttachedImage, ExportFormat, FocusScope, GdriveSync,
-    GrammarState, PaneFocus, PendingDialog, PresentAspect, PresentExportPending,
-    PresentExportResult, PresentExportSnapshot, PresentTab, PreviewCache, ResolvedTheme, Section,
-    SettingsTab, Sheet, SidebarSelection, Slide, SmartFilter, SystemTime, UpdateState, WritingApp,
+    GrammarState, PaneFocus, PendingDialog, PresentAspect, PresentTab, PreviewCache, ResolvedTheme,
+    Section, SettingsTab, Sheet, SidebarSelection, Slide, SmartFilter, SystemTime, UpdateState,
+    WritingApp,
 };
 
 impl WritingApp {
@@ -460,4 +460,51 @@ impl WritingApp {
             }
         }
     }
+}
+
+/// Owned inputs for a presenter PDF/PPTX render. Everything the worker
+/// thread needs; all `Send`, no egui handles.
+#[derive(Clone)]
+pub(crate) struct PresentExportSnapshot {
+    pub(crate) content: String,
+    pub(crate) aspect: PresentAspect,
+    pub(crate) header_family: Option<String>,
+    pub(crate) body_family: Option<String>,
+    pub(crate) present_colors: Vec<String>,
+    pub(crate) theme_bg: Color32,
+    pub(crate) theme_bright: Color32,
+    pub(crate) theme_main: Color32,
+    pub(crate) theme_dim: Color32,
+    pub(crate) attached_images: Vec<AttachedImage>,
+    pub(crate) attached_fonts: Vec<String>,
+    pub(crate) icloud_dir: Option<String>,
+}
+
+/// Finished presenter bytes from the worker thread.
+pub(crate) struct PresentExportResult {
+    pub(crate) pptx: bool,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) filename: String,
+}
+
+/// Finished document-export bytes from the worker thread.
+pub(crate) struct ExportWorkerResult {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// What to do with a finished document export.
+pub(crate) struct ExportPending {
+    pub(crate) filename: String,
+    pub(crate) fmt: ExportFormat,
+    /// Open with the default app instead of asking where to save.
+    pub(crate) open_with_app: bool,
+}
+
+/// Pending save metadata while the worker thread renders.
+pub(crate) struct PresentExportPending {
+    pub(crate) pptx: bool,
+    pub(crate) filename: String,
+    pub(crate) label: String,
 }

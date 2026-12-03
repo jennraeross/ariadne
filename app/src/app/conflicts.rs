@@ -1,9 +1,7 @@
 //! Sync conflicts: partitioning the library per store, detecting duplicate
 //! groups, conflict copies and how the user resolves them.
 
-use crate::{
-    new_sheet_id, Group, MergeReport, SavedLibrary, Section, Sheet, Tombstone, WritingApp,
-};
+use crate::{new_sheet_id, Group, SavedLibrary, Section, Sheet, Tombstone, WritingApp};
 
 impl WritingApp {
     /// Split merged groups into a file-local subset. Returns the subset plus
@@ -484,5 +482,34 @@ impl WritingApp {
             rep.dropped_tombstoned += 1;
         }
         rep
+    }
+}
+
+/// What a merge changed. Drives status notes, mirror refreshes, and
+/// whether a fresh load must immediately save the converged state.
+#[derive(Default)]
+pub(crate) struct MergeReport {
+    pub(crate) adopted_sheets: usize,
+    pub(crate) adopted_groups: usize,
+    pub(crate) conflict_copies: usize,
+    pub(crate) updated_in_place: usize,
+    pub(crate) dropped_tombstoned: usize,
+}
+
+impl MergeReport {
+    pub(crate) fn changed(&self) -> bool {
+        self.adopted_sheets > 0
+            || self.adopted_groups > 0
+            || self.conflict_copies > 0
+            || self.updated_in_place > 0
+            || self.dropped_tombstoned > 0
+    }
+
+    pub(crate) fn absorb(&mut self, other: MergeReport) {
+        self.adopted_sheets += other.adopted_sheets;
+        self.adopted_groups += other.adopted_groups;
+        self.conflict_copies += other.conflict_copies;
+        self.updated_in_place += other.updated_in_place;
+        self.dropped_tombstoned += other.dropped_tombstoned;
     }
 }

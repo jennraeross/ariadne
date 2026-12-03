@@ -6,10 +6,10 @@ use super::{
     default_editor_font_size, default_scroll_speed, grammar, new_group_id, new_sheet_id,
     pdf_family_for, AppTheme, AttachedImage, Block, ConfirmDelete, DropZone, ExportAlign,
     ExportFormat, ExportTheme, FocusScope, GdriveSync, GrammarState, Group, GroupSort, GroupStyle,
-    MarkupKind, MergeReport, OutlineEntry, PaletteCommand, PaneFocus, PdfFamily, PresentAspect,
-    PresentTab, PreviewCache, PreviewDoc, PreviewItem, ResolvedTheme, SavedLibrary, Section,
-    SettingsTab, Sheet, SidebarSelection, SlideLayout, SmartFilter, Snapshot, StyleEditState,
-    Tombstone, UpdateState, UpdateStatus, WindowState, WritingApp,
+    MarkupKind, PaletteCommand, PaneFocus, PdfFamily, PresentAspect, PresentTab, PreviewCache,
+    PreviewDoc, PreviewItem, ResolvedTheme, SavedLibrary, Section, SettingsTab, Sheet,
+    SidebarSelection, SlideLayout, SmartFilter, Snapshot, StyleEditState, Tombstone, UpdateState,
+    UpdateStatus, WindowState, WritingApp,
 };
 use crate::ui::color::{
     contrasting_text, flatten_over, full_width_row, full_width_row_label, readable_group_color,

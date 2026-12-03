@@ -3,7 +3,7 @@
 
 use egui::{RichText, ScrollArea, Vec2};
 
-use crate::{ExportAlign, SystemTime, TableEditorState, WritingApp};
+use crate::{ExportAlign, SystemTime, WritingApp};
 
 impl WritingApp {
     /// Open the table editor at the caret: the table under it, or a blank
@@ -261,4 +261,16 @@ impl WritingApp {
             self.table_editor = Some(state);
         }
     }
+}
+
+/// Open table-editing session: a grid of cell text, edited in a modal and
+/// written back as Markdown. `replace` holds char offsets of the table
+/// under the caret; `insert_at` is used for a new table.
+pub(crate) struct TableEditorState {
+    pub(crate) sheet: usize,
+    pub(crate) replace: Option<(usize, usize)>,
+    pub(crate) insert_at: usize,
+    pub(crate) headers: Vec<String>,
+    pub(crate) rows: Vec<Vec<String>>,
+    pub(crate) aligns: Vec<ExportAlign>,
 }

@@ -51,12 +51,15 @@ mod ui;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-pub(crate) use app::state::{
-    ExportPending, ExportWorkerResult, ImageStore, MergeReport, PresentExportPending,
-    PresentExportResult, PresentExportSnapshot, Span, TableEditorState, WritingApp,
-};
+pub(crate) use app::state::WritingApp;
 pub(crate) use app::storage::{MirrorAssetState, MirrorFileState};
+pub(crate) use app::table_editor::TableEditorState;
 use editor::blocks::{Block, ExportAlign};
+pub(crate) use editor::content::Span;
+pub(crate) use export::worker::{
+    ExportPending, ExportWorkerResult, PresentExportPending, PresentExportResult,
+};
+pub(crate) use export::ImageStore;
 use model::editor::{
     ExportFormat, FocusScope, MarkupKind, OutlineEntry, PaneFocus, PreviewCache, PreviewDoc,
     PreviewItem, ReviewFilter, Snapshot,

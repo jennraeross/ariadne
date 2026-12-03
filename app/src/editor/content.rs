@@ -1,7 +1,7 @@
 //! Reading a sheet's text: export blocks, slides, handout notes, outline and
 //! table-of-contents entries, and inline spans.
 
-use crate::{Block, OutlineEntry, Slide, Span, WritingApp};
+use crate::{Block, OutlineEntry, Slide, WritingApp};
 
 impl WritingApp {
     /// Blocks for export and the live preview: like [`parse_blocks`](Self::parse_blocks),
@@ -454,4 +454,12 @@ impl WritingApp {
     pub(crate) fn spans_plain(spans: &[Span]) -> String {
         spans.iter().map(|s| s.text.as_str()).collect()
     }
+}
+
+pub(crate) struct Span {
+    pub(crate) text: String,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) code: bool,
+    pub(crate) href: Option<String>,
 }

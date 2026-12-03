@@ -12,12 +12,13 @@ use crate::icons;
 use crate::{
     custom_theme, default_scroll_speed, load_desktop_theme, new_group_id, new_sheet_id,
     sanitize_editor_font_size, sanitize_scroll_speed, sanitize_ui_scale, screenshot_deterministic,
-    update, AppTheme, AttachedImage, ConfirmDelete, ExportAlign, ExportFormat, FindUndo,
-    FocusScope, GdriveSync, GrammarState, Group, GroupStyle, KeywordStyle, MirrorAssetState,
-    MirrorFileState, PaneFocus, PendingDialog, PresentAspect, PresentDecodedImage, PresentImageJob,
+    update, AppTheme, AttachedImage, ConfirmDelete, ExportFormat, ExportPending,
+    ExportWorkerResult, FindUndo, FocusScope, GdriveSync, GrammarState, Group, GroupStyle,
+    KeywordStyle, MirrorAssetState, MirrorFileState, PaneFocus, PendingDialog, PresentAspect,
+    PresentDecodedImage, PresentExportPending, PresentExportResult, PresentImageJob,
     PresentSlidesCache, PresentTab, PreviewCache, ResolvedTheme, Section, SettingsTab, Sheet,
-    SheetHover, SidebarSelection, SmartFilter, Snapshot, StyleEditState, ThemeEditorState,
-    Tombstone, UpdateState, WindowState,
+    SheetHover, SidebarSelection, SmartFilter, Snapshot, StyleEditState, TableEditorState,
+    ThemeEditorState, Tombstone, UpdateState, WindowState,
 };
 
 pub(crate) struct WritingApp {
@@ -415,151 +416,6 @@ pub(crate) struct WritingApp {
     /// are skipped for ~1s after startup so transient first frames can
     /// never clobber a good `window.json`.
     pub(crate) window_t0: Option<f64>,
-}
-
-/// Owned inputs for a presenter PDF/PPTX render. Everything the worker
-/// thread needs; all `Send`, no egui handles.
-#[derive(Clone)]
-pub(crate) struct PresentExportSnapshot {
-    pub(crate) content: String,
-    pub(crate) aspect: PresentAspect,
-    pub(crate) header_family: Option<String>,
-    pub(crate) body_family: Option<String>,
-    pub(crate) present_colors: Vec<String>,
-    pub(crate) theme_bg: Color32,
-    pub(crate) theme_bright: Color32,
-    pub(crate) theme_main: Color32,
-    pub(crate) theme_dim: Color32,
-    pub(crate) attached_images: Vec<AttachedImage>,
-    pub(crate) attached_fonts: Vec<String>,
-    pub(crate) icloud_dir: Option<String>,
-}
-
-/// Finished presenter bytes from the worker thread.
-pub(crate) struct PresentExportResult {
-    pub(crate) pptx: bool,
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) warnings: Vec<String>,
-    pub(crate) filename: String,
-}
-
-/// Finished document-export bytes from the worker thread.
-pub(crate) struct ExportWorkerResult {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) warnings: Vec<String>,
-}
-
-/// What to do with a finished document export.
-pub(crate) struct ExportPending {
-    pub(crate) filename: String,
-    pub(crate) fmt: ExportFormat,
-    /// Open with the default app instead of asking where to save.
-    pub(crate) open_with_app: bool,
-}
-
-/// Pending save metadata while the worker thread renders.
-pub(crate) struct PresentExportPending {
-    pub(crate) pptx: bool,
-    pub(crate) filename: String,
-    pub(crate) label: String,
-}
-
-/// One resolved export image.
-pub(crate) struct ExportImage {
-    pub(crate) name: String,
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) mime: &'static str,
-    pub(crate) data_uri: String,
-}
-
-/// Deduped image files collected during one export.
-#[derive(Default)]
-pub(crate) struct ImageStore {
-    pub(crate) items: Vec<ExportImage>,
-    pub(crate) by_src: std::collections::HashMap<String, usize>,
-}
-
-impl ImageStore {
-    pub(crate) fn mime_for(ext: &str) -> &'static str {
-        match ext {
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            _ => "application/octet-stream",
-        }
-    }
-
-    /// Add image bytes, returning the item index. The same `src` twice
-    /// reuses one entry, so repeated images are stored once.
-    pub(crate) fn add(&mut self, src: &str, bytes: Vec<u8>, ext: &str) -> usize {
-        if let Some(&i) = self.by_src.get(src) {
-            return i;
-        }
-        let mime = Self::mime_for(ext);
-        use base64::Engine as _;
-        let data_uri = format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&bytes)
-        );
-        let i = self.items.len();
-        self.items.push(ExportImage {
-            name: format!("img{i}.{ext}"),
-            bytes,
-            mime,
-            data_uri,
-        });
-        self.by_src.insert(src.to_string(), i);
-        i
-    }
-}
-
-pub(crate) struct Span {
-    pub(crate) text: String,
-    pub(crate) bold: bool,
-    pub(crate) italic: bool,
-    pub(crate) code: bool,
-    pub(crate) href: Option<String>,
-}
-
-/// Open table-editing session: a grid of cell text, edited in a modal and
-/// written back as Markdown. `replace` holds char offsets of the table
-/// under the caret; `insert_at` is used for a new table.
-pub(crate) struct TableEditorState {
-    pub(crate) sheet: usize,
-    pub(crate) replace: Option<(usize, usize)>,
-    pub(crate) insert_at: usize,
-    pub(crate) headers: Vec<String>,
-    pub(crate) rows: Vec<Vec<String>>,
-    pub(crate) aligns: Vec<ExportAlign>,
-}
-
-/// What a merge changed. Drives status notes, mirror refreshes, and
-/// whether a fresh load must immediately save the converged state.
-#[derive(Default)]
-pub(crate) struct MergeReport {
-    pub(crate) adopted_sheets: usize,
-    pub(crate) adopted_groups: usize,
-    pub(crate) conflict_copies: usize,
-    pub(crate) updated_in_place: usize,
-    pub(crate) dropped_tombstoned: usize,
-}
-
-impl MergeReport {
-    pub(crate) fn changed(&self) -> bool {
-        self.adopted_sheets > 0
-            || self.adopted_groups > 0
-            || self.conflict_copies > 0
-            || self.updated_in_place > 0
-            || self.dropped_tombstoned > 0
-    }
-
-    pub(crate) fn absorb(&mut self, other: MergeReport) {
-        self.adopted_sheets += other.adopted_sheets;
-        self.adopted_groups += other.adopted_groups;
-        self.conflict_copies += other.conflict_copies;
-        self.updated_in_place += other.updated_in_place;
-        self.dropped_tombstoned += other.dropped_tombstoned;
-    }
 }
 
 impl WritingApp {

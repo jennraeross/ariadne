@@ -966,3 +966,4 @@ impl WritingApp {
         }
     }
 }
+pub(crate) mod style;
