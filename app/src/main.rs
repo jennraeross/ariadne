@@ -31954,13 +31954,24 @@ impl eframe::App for WritingApp {
                         .inner_margin(egui::Margin::ZERO)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for (label, shown, tip) in [
-                                ("Library", self.library_visible, "library pane"),
-                                ("Sheets", self.sheets_visible, "sheets pane"),
+                            // One active segment, as a view mode: Lib shows
+                            // both panes; Sheets shows sheets alone. Neither
+                            // lit is the editor-only view (Cmd+3).
+                            let pane_mode = if !self.sheets_visible {
+                                2u8
+                            } else if !self.library_visible {
+                                1u8
+                            } else {
+                                0u8
+                            };
+                            for (label, mode, tip) in [
+                                ("Lib", 0u8, "Library and sheets"),
+                                ("Sheets", 1u8, "Sheets pane only"),
                             ] {
+                                let active = pane_mode == mode;
                                 egui::Frame::new()
-                                    .fill(if shown {
-                                        self.theme.accent_soft()
+                                    .fill(if active {
+                                        self.theme.card_hover()
                                     } else {
                                         Color32::TRANSPARENT
                                     })
@@ -31968,25 +31979,27 @@ impl eframe::App for WritingApp {
                                     .inner_margin(egui::Margin::ZERO)
                                     .show(ui, |ui| {
                                         let button = egui::Button::new(
-                                            RichText::new(label).size(10.5).color(if shown {
-                                                self.theme.accent()
+                                            RichText::new(label).size(10.5).color(if active {
+                                                self.theme.text_bright()
                                             } else {
                                                 self.theme.text_dim()
                                             }),
                                         )
                                         .frame(false);
                                         if ui
-                                            .add_sized([52.0, 24.0], button)
-                                            .on_hover_text(format!("Show or hide the {tip}"))
+                                            .add_sized([46.0, 24.0], button)
+                                            .on_hover_text(tip)
                                             .clicked()
                                         {
                                             if narrow_dashboard {
                                                 self.close_dashboard();
                                             }
-                                            if label == "Library" {
-                                                self.library_visible = !self.library_visible;
+                                            if mode == 0 {
+                                                self.library_visible = true;
+                                                self.sheets_visible = true;
                                             } else {
-                                                self.sheets_visible = !self.sheets_visible;
+                                                self.library_visible = false;
+                                                self.sheets_visible = true;
                                             }
                                             self.save_library();
                                         }
@@ -32062,7 +32075,7 @@ impl eframe::App for WritingApp {
                         if gear.clicked() {
                             self.settings_open = !self.settings_open;
                         }
-                        ui.menu_button(RichText::new("⋯").size(15.0), |ui| {
+                        ui.menu_button(RichText::new(icon::DOTS_THREE).size(16.0), |ui| {
                             if ui.button("New sheet").clicked() {
                                 self.create_sheet();
                                 ui.close();
