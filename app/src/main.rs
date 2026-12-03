@@ -28701,9 +28701,10 @@ impl WritingApp {
         let layouts = self.present_layouts_cached();
         self.presenter_console_top_bar(ctx, ui, total);
         ui.add_space(10.0);
-        let spacious = ui.available_width() >= 820.0 && ui.available_height() >= 460.0;
-        if self.present_tab == PresentTab::Slides && spacious {
-            // The console proper: notes are the widest thing on screen.
+        if self.present_tab == PresentTab::Slides {
+            // The console proper: notes are the widest thing on screen. A
+            // narrow window moves the clock rail under them rather than
+            // falling back to the old stage.
             self.presenter_console_body(ctx, ui, slides.as_slice(), layouts.as_slice(), total);
         } else {
             let body_h = (ui.available_height() - 210.0).max(300.0);
@@ -28778,21 +28779,43 @@ impl WritingApp {
         let index = self.present_index.min(total.saturating_sub(1));
         let now = ctx.input(|i| i.time);
         let area = ui.available_rect_before_wrap();
+        let narrow = area.width() < 980.0;
         let bar_h = 64.0_f32;
         let bar_top = (area.max.y - bar_h).max(area.min.y + 200.0);
-        let rail_x = (area.width() - 380.0)
-            .max(720.0)
-            .min((area.width() - 260.0).max(320.0));
+        // Thumbnails keep their aspect but shrink to leave room when the
+        // window is narrow; the rail moves under the notes there.
+        let now_w = if narrow {
+            (area.width() * 0.32).clamp(150.0, 260.0)
+        } else {
+            300.0
+        };
+        let now_h = now_w * 146.0 / 300.0;
+        let next_w = now_w * 0.5;
+        let next_h = next_w * 86.0 / 150.0;
+        let rail_band = if narrow { 110.0 } else { 0.0 };
+        let rail_x = if narrow {
+            0.0
+        } else {
+            (area.width() - 380.0)
+                .max(720.0)
+                .min((area.width() - 260.0).max(320.0))
+        };
         let rail = area.min.x + rail_x;
-        let notes_w = (rail_x - 40.0).max(260.0);
+        let notes_w = if narrow {
+            area.width() - 40.0
+        } else {
+            (rail_x - 40.0).max(260.0)
+        };
+        let notes_top = area.min.y + 72.0 + now_h + 34.0;
+        let notes_bottom = bar_top - rail_band - 12.0;
 
         // NOW and NEXT, the existing slide render at thumbnail size.
         let now_rect =
-            egui::Rect::from_min_size(area.min + egui::vec2(20.0, 72.0), egui::vec2(300.0, 146.0));
+            egui::Rect::from_min_size(area.min + egui::vec2(20.0, 72.0), egui::vec2(now_w, now_h));
         self.presenter_thumb(ctx, ui, slides, layouts, index, now_rect, true);
         self.presenter_text(
             ui,
-            egui::pos2(area.min.x + 20.0, area.min.y + 226.0),
+            egui::pos2(area.min.x + 20.0, area.min.y + 76.0 + now_h),
             &format!("Slide {} of {total}", index + 1),
             8.5,
             theme.text_faint(),
@@ -28800,13 +28823,13 @@ impl WritingApp {
         );
         if index + 1 < total {
             let next_rect = egui::Rect::from_min_size(
-                area.min + egui::vec2(340.0, 72.0),
-                egui::vec2(150.0, 86.0),
+                area.min + egui::vec2(20.0 + now_w + 20.0, 72.0),
+                egui::vec2(next_w, next_h),
             );
             self.presenter_thumb(ctx, ui, slides, layouts, index + 1, next_rect, false);
             self.presenter_text(
                 ui,
-                egui::pos2(area.min.x + 340.0, area.min.y + 164.0),
+                egui::pos2(area.min.x + 20.0 + now_w + 20.0, area.min.y + 76.0 + next_h),
                 &format!("Slide {}", index + 2),
                 8.5,
                 theme.text_faint(),
@@ -28817,7 +28840,7 @@ impl WritingApp {
         // Notes: the widest text on screen, which is the point.
         self.presenter_text(
             ui,
-            egui::pos2(area.min.x + 20.0, area.min.y + 246.0),
+            egui::pos2(area.min.x + 20.0, notes_top),
             &format!("NOTES \u{00B7} SLIDE {}", index + 1),
             7.5,
             theme.accent(),
@@ -28826,8 +28849,8 @@ impl WritingApp {
         let notes = slides[index].notes_text();
         let notes_empty = notes.is_empty();
         let notes_rect = egui::Rect::from_min_max(
-            egui::pos2(area.min.x + 20.0, area.min.y + 262.0),
-            egui::pos2(area.min.x + 20.0 + notes_w, bar_top - 12.0),
+            egui::pos2(area.min.x + 20.0, notes_top + 16.0),
+            egui::pos2(area.min.x + 20.0 + notes_w, notes_bottom),
         );
         let mut notes_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -28835,155 +28858,258 @@ impl WritingApp {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         notes_ui.set_clip_rect(notes_rect.intersect(ui.clip_rect()));
-        notes_ui.add(
-            egui::Label::new(
-                RichText::new(if notes.is_empty() {
-                    "No notes for this slide.".to_string()
-                } else {
-                    notes
-                })
-                .size(15.0)
-                .line_height(Some(26.25))
-                .color(if notes_empty {
-                    theme.text_faint()
-                } else {
-                    theme.text_main()
-                }),
-            )
-            .wrap(),
-        );
+        ScrollArea::vertical()
+            .id_salt("presenter-console-notes")
+            .max_height(notes_rect.height())
+            .auto_shrink([false, false])
+            .show(&mut notes_ui, |ui| {
+                ui.set_max_width(notes_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if notes.is_empty() {
+                            "No notes for this slide.".to_string()
+                        } else {
+                            notes
+                        })
+                        .size(15.0)
+                        .line_height(Some(26.25))
+                        .color(if notes_empty {
+                            theme.text_faint()
+                        } else {
+                            theme.text_main()
+                        }),
+                    )
+                    .wrap(),
+                );
+            });
 
-        // Clock rail.
+        // Clock rail: beside the notes where there is room, as a band under
+        // them when there is not.
         let elapsed = self.present_elapsed_secs(now);
         let target = self.present_talk_target();
-        self.presenter_text(
-            ui,
-            egui::pos2(rail, area.min.y + 58.0),
-            "ELAPSED",
-            7.5,
-            theme.text_faint(),
-            true,
-        );
-        self.presenter_text(
-            ui,
-            egui::pos2(rail, area.min.y + 70.0),
-            &Self::clock_text(elapsed),
-            34.0,
-            theme.text_bright(),
-            true,
-        );
-        if let Some(target) = target {
-            // Slides are not even: this is the average, said as such, so it
-            // cannot disagree with the paused clock.
-            let average = target / total.max(1) as f64;
+        let pause_reset_black = |ui: &mut egui::Ui,
+                                 paused: bool,
+                                 toggle: &mut bool,
+                                 reset: &mut bool,
+                                 black: &mut bool| {
+            if ui
+                .add_sized(
+                    [70.0, 26.0],
+                    egui::Button::new(
+                        RichText::new(if paused { "Resume" } else { "Pause" }).size(10.0),
+                    ),
+                )
+                .clicked()
+            {
+                *toggle = true;
+            }
+            if ui
+                .add_sized(
+                    [64.0, 26.0],
+                    egui::Button::new(RichText::new("Reset").size(10.0)),
+                )
+                .clicked()
+            {
+                *reset = true;
+            }
+            if ui
+                .add_sized(
+                    [64.0, 26.0],
+                    egui::Button::new(RichText::new("Black").size(10.0)),
+                )
+                .clicked()
+            {
+                *black = true;
+            }
+        };
+        let mut do_pause = false;
+        let mut do_reset = false;
+        let mut do_black = false;
+        if narrow {
+            let band = bar_top - 100.0;
             self.presenter_text(
                 ui,
-                egui::pos2(rail, area.min.y + 112.0),
+                egui::pos2(area.min.x + 20.0, band),
+                "ELAPSED",
+                7.5,
+                theme.text_faint(),
+                true,
+            );
+            self.presenter_text(
+                ui,
+                egui::pos2(area.min.x + 20.0, band + 10.0),
+                &Self::clock_text(elapsed),
+                26.0,
+                theme.text_bright(),
+                true,
+            );
+            let buttons = egui::Rect::from_min_size(
+                egui::pos2(area.min.x + 150.0, band + 6.0),
+                egui::vec2(300.0, 26.0),
+            );
+            let mut controls = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(buttons)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            controls.spacing_mut().item_spacing.x = 8.0;
+            pause_reset_black(
+                &mut controls,
+                self.present_paused,
+                &mut do_pause,
+                &mut do_reset,
+                &mut do_black,
+            );
+            if let Some(target) = target {
+                let average = target / total.max(1) as f64;
+                self.presenter_text(
+                    ui,
+                    egui::pos2(area.min.x + 20.0, band + 42.0),
+                    &format!(
+                        "of {} talk \u{00B7} {} a slide on average",
+                        Self::clock_text(target),
+                        Self::clock_text(average.round())
+                    ),
+                    8.5,
+                    theme.text_dim(),
+                    false,
+                );
+            }
+            let tick_y = band + 58.0;
+            for i in 0..total.min(8) {
+                let tick = egui::Rect::from_min_size(
+                    egui::pos2(area.min.x + 20.0 + i as f32 * 35.0, tick_y),
+                    egui::vec2(28.0, 4.0),
+                );
+                ui.painter().rect_filled(
+                    tick,
+                    2.0,
+                    if i <= index {
+                        theme.accent()
+                    } else {
+                        theme.card_selected()
+                    },
+                );
+            }
+            self.presenter_text(
+                ui,
+                egui::pos2(area.min.x + 20.0, band + 70.0),
                 &format!(
-                    "of {} talk \u{00B7} {} a slide on average",
-                    Self::clock_text(target),
-                    Self::clock_text(average.round())
+                    "{} {} change slide \u{00B7} B black \u{00B7} T pause clock \u{00B7} Esc end",
+                    icon::ARROW_LEFT,
+                    icon::ARROW_RIGHT
                 ),
-                8.5,
-                theme.text_dim(),
+                8.0,
+                theme.text_faint(),
                 false,
             );
-            let frac = (elapsed / target).clamp(0.0, 1.0) as f32;
-            let track = egui::Rect::from_min_size(
-                egui::pos2(rail, area.min.y + 130.0),
-                egui::vec2(340.0, 4.0),
+        } else {
+            self.presenter_text(
+                ui,
+                egui::pos2(rail, area.min.y + 58.0),
+                "ELAPSED",
+                7.5,
+                theme.text_faint(),
+                true,
             );
-            ui.painter()
-                .rect_filled(track, 2.0, theme.bg_sheets_header());
-            let mut fill = track;
-            fill.set_width(track.width() * frac);
-            ui.painter().rect_filled(fill, 2.0, theme.accent());
-        }
-
-        // Controls.
-        let buttons = egui::Rect::from_min_size(
-            egui::pos2(rail, area.min.y + 146.0),
-            egui::vec2(340.0, 26.0),
-        );
-        let mut controls = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(buttons)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        controls.spacing_mut().item_spacing.x = 8.0;
-        if controls
-            .add_sized(
-                [70.0, 26.0],
-                egui::Button::new(
-                    RichText::new(if self.present_paused {
-                        "Resume"
+            self.presenter_text(
+                ui,
+                egui::pos2(rail, area.min.y + 70.0),
+                &Self::clock_text(elapsed),
+                34.0,
+                theme.text_bright(),
+                true,
+            );
+            if let Some(target) = target {
+                let average = target / total.max(1) as f64;
+                self.presenter_text(
+                    ui,
+                    egui::pos2(rail, area.min.y + 112.0),
+                    &format!(
+                        "of {} talk \u{00B7} {} a slide on average",
+                        Self::clock_text(target),
+                        Self::clock_text(average.round())
+                    ),
+                    8.5,
+                    theme.text_dim(),
+                    false,
+                );
+                let frac = (elapsed / target).clamp(0.0, 1.0) as f32;
+                let track = egui::Rect::from_min_size(
+                    egui::pos2(rail, area.min.y + 130.0),
+                    egui::vec2(340.0, 4.0),
+                );
+                ui.painter()
+                    .rect_filled(track, 2.0, theme.bg_sheets_header());
+                let mut fill = track;
+                fill.set_width(track.width() * frac);
+                ui.painter().rect_filled(fill, 2.0, theme.accent());
+            }
+            let buttons = egui::Rect::from_min_size(
+                egui::pos2(rail, area.min.y + 146.0),
+                egui::vec2(340.0, 26.0),
+            );
+            let mut controls = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(buttons)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            controls.spacing_mut().item_spacing.x = 8.0;
+            pause_reset_black(
+                &mut controls,
+                self.present_paused,
+                &mut do_pause,
+                &mut do_reset,
+                &mut do_black,
+            );
+            self.presenter_text(
+                ui,
+                egui::pos2(rail, area.min.y + 186.0),
+                "PROGRESS",
+                7.5,
+                theme.text_faint(),
+                true,
+            );
+            for i in 0..total.min(8) {
+                let tick = egui::Rect::from_min_size(
+                    egui::pos2(rail + i as f32 * 43.0, area.min.y + 200.0),
+                    egui::vec2(36.0, 4.0),
+                );
+                ui.painter().rect_filled(
+                    tick,
+                    2.0,
+                    if i <= index {
+                        theme.accent()
                     } else {
-                        "Pause"
-                    })
-                    .size(10.0),
+                        theme.card_selected()
+                    },
+                );
+            }
+            self.presenter_text(
+                ui,
+                egui::pos2(rail, area.min.y + 216.0),
+                &format!(
+                    "{} {} change slide \u{00B7} B black \u{00B7} T pause clock \u{00B7} Esc end",
+                    icon::ARROW_LEFT,
+                    icon::ARROW_RIGHT
                 ),
-            )
-            .clicked()
-        {
+                8.0,
+                theme.text_faint(),
+                false,
+            );
+        }
+        if do_pause {
             self.present_toggle_pause(now);
         }
-        if controls
-            .add_sized(
-                [64.0, 26.0],
-                egui::Button::new(RichText::new("Reset").size(10.0)),
-            )
-            .clicked()
-        {
+        if do_reset {
             self.present_started_at = Some(now);
             self.present_paused = false;
             self.present_paused_at = None;
             self.present_paused_total = 0.0;
         }
-        if controls
-            .add_sized(
-                [64.0, 26.0],
-                egui::Button::new(RichText::new("Black").size(10.0)),
-            )
-            .clicked()
-        {
+        if do_black {
             self.present_black = !self.present_black;
         }
-
-        self.presenter_text(
-            ui,
-            egui::pos2(rail, area.min.y + 186.0),
-            "PROGRESS",
-            7.5,
-            theme.text_faint(),
-            true,
-        );
-        for i in 0..total.min(8) {
-            let tick = egui::Rect::from_min_size(
-                egui::pos2(rail + i as f32 * 43.0, area.min.y + 200.0),
-                egui::vec2(36.0, 4.0),
-            );
-            ui.painter().rect_filled(
-                tick,
-                2.0,
-                if i <= index {
-                    theme.accent()
-                } else {
-                    theme.card_selected()
-                },
-            );
-        }
-        self.presenter_text(
-            ui,
-            egui::pos2(rail, area.min.y + 216.0),
-            &format!(
-                "{} {} change slide \u{00B7} B black \u{00B7} T pause clock \u{00B7} Esc end",
-                icon::ARROW_LEFT,
-                icon::ARROW_RIGHT
-            ),
-            8.0,
-            theme.text_faint(),
-            false,
-        );
 
         // One centred transport bar where the hands are.
         ui.painter().hline(
