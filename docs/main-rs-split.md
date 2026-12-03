@@ -268,3 +268,5 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 2g | `src/editor/layouter.rs` | 605 | fmt, clippy, 315 tests |
 | 2h | `src/editor/content.rs` | 457 | fmt, clippy, 315 tests |
 | 2i | `src/fonts.rs` | 413 | fmt, clippy, 315 tests |
+| 2j | `src/export/styles.rs` | 374 | fmt, clippy, 315 tests |
+| 2k | `src/model/{editor,library,templates}.rs` | 612 | fmt, clippy, 315 tests |
