@@ -240,3 +240,7 @@ resetting, and settings survive upgrades through migrations.
   craft-image-codecs and are stored as PNG, so the preview, DOCX, EPUB and
   PDF all see bytes they can embed. PNG/JPEG/GIF still pass through
   untouched; malformed files report instead of panicking.
+- 2026-12-02: smart quotes render in exports only (HTML, EPUB, DOCX, ODT,
+  LaTeX, RTF, PDF) when the setting is on; sheets keep straight quotes and
+  Markdown export bypasses it. Inline code and link destinations are
+  skipped, and the marks follow the export language (`craft-text::quotes`).

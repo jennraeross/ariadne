@@ -1645,6 +1645,10 @@ struct SavedLibrary {
     /// Attachment id used as the EPUB cover. None: no cover page.
     #[serde(default)]
     export_cover: Option<String>,
+    /// Render straight quotes as typographic ones in exports. The sheets
+    /// keep straight quotes. Off unless chosen.
+    #[serde(default)]
+    smart_quotes: bool,
     /// Whether the style guide sheet has been added, so existing libraries
     /// get it exactly once and deleting it is respected.
     #[serde(default)]
@@ -2348,6 +2352,9 @@ struct WritingApp {
     export_author: String,
     export_language: String,
     export_cover: Option<String>,
+    /// Render straight quotes as typographic ones in exports (the sheet
+    /// itself is never rewritten).
+    smart_quotes: bool,
     /// Whether the style guide sheet has been added, so existing libraries
     /// get it exactly once and deleting it is respected.
     style_guide_added: bool,
@@ -4482,7 +4489,7 @@ impl WritingApp {
             export_css_name: "Built-in".to_string(),
             export_author: String::new(),
             export_language: "en".to_string(),
-            export_cover: None,
+            export_cover: None,            smart_quotes: false,
             style_guide_added: true,
             style_guide_version: 15,
             present_demo_added: true,
@@ -4676,6 +4683,7 @@ impl WritingApp {
             app.export_author = saved.export_author;
             app.export_language = saved.export_language;
             app.export_cover = saved.export_cover;
+            app.smart_quotes = saved.smart_quotes;
             app.style_guide_added = saved.style_guide_added;
             app.style_guide_version = saved.style_guide_version;
             app.present_demo_added = saved.present_demo_added;
@@ -9756,6 +9764,7 @@ blockquote {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             style_guide_version: Self::STYLE_GUIDE_VERSION,
             present_demo_added: true,
@@ -10043,6 +10052,7 @@ blockquote {
             export_author: self.export_author.clone(),
             export_language: self.export_language.clone(),
             export_cover: self.export_cover.clone(),
+            smart_quotes: self.smart_quotes,
             style_guide_added: self.style_guide_added,
             style_guide_version: self.style_guide_version,
             present_demo_added: self.present_demo_added,
@@ -10290,6 +10300,7 @@ blockquote {
             export_author: self.export_author.clone(),
             export_language: self.export_language.clone(),
             export_cover: self.export_cover.clone(),
+            smart_quotes: self.smart_quotes,
             style_guide_added: self.style_guide_added,
             style_guide_version: self.style_guide_version,
             present_demo_added: self.present_demo_added,
@@ -10370,6 +10381,7 @@ blockquote {
                     export_author: String::new(),
                     export_language: "en".to_string(),
                     export_cover: None,
+                    smart_quotes: false,
                     style_guide_added: true,
                     style_guide_version: Self::STYLE_GUIDE_VERSION,
                     present_demo_added: true,
@@ -10552,6 +10564,7 @@ blockquote {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             style_guide_version: Self::STYLE_GUIDE_VERSION,
             present_demo_added: true,
@@ -10734,6 +10747,7 @@ blockquote {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             style_guide_version: Self::STYLE_GUIDE_VERSION,
             present_demo_added: true,
@@ -14178,6 +14192,104 @@ blockquote {
 
     /// Export blocks for one sheet's content: the handout article when the
     /// handout toggle is on, otherwise the plain export blocks.
+    /// The blocks an export renders: `content_blocks`, with straight quotes
+    /// turned into typographic ones when the setting says so. Markdown export
+    /// bypasses this, so the sheet's source is never rewritten.
+    fn export_blocks_quoted(&self, content: &str) -> Vec<Block> {
+        let mut blocks = self.content_blocks(content);
+        if !self.smart_quotes {
+            return blocks;
+        }
+        let tag = if !self.export_language.trim().is_empty() {
+            self.export_language.trim()
+        } else if !self.grammar.language.trim().is_empty() {
+            self.grammar.language.trim()
+        } else {
+            "en"
+        };
+        let style = craft_text::quotes::QuoteStyle::for_language(tag);
+        for block in blocks.iter_mut() {
+            let mut quote = |t: &mut String| *t = Self::smart_quote_text(t, style);
+            match block {
+                Block::Para(t)
+                | Block::Heading(_, t)
+                | Block::Quote(t)
+                | Block::Bullet(t)
+                | Block::Numbered(_, t)
+                | Block::Task(_, t) => quote(t),
+                Block::Table { headers, rows, .. } => {
+                    for h in headers.iter_mut() {
+                        quote(h);
+                    }
+                    for row in rows.iter_mut() {
+                        for cell in row.iter_mut() {
+                            quote(cell);
+                        }
+                    }
+                }
+                Block::Image { alt, .. } => quote(alt),
+                Block::Code(_) | Block::Hr | Block::Math { .. } => {}
+            }
+        }
+        blocks
+    }
+
+    /// Straight quotes to typographic marks, leaving inline code and link
+    /// destinations alone. Sentinels hold those regions through the
+    /// converter, which reads quote context across the paragraph.
+    fn smart_quote_text(text: &str, style: craft_text::quotes::QuoteStyle) -> String {
+        const DQ: char = '\u{E000}';
+        const SQ: char = '\u{E001}';
+        let chars: Vec<char> = text.chars().collect();
+        let mut masked = chars.clone();
+        let mut ticks = 0usize;
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '`' {
+                let mut n = 1;
+                while i + n < chars.len() && chars[i + n] == '`' {
+                    n += 1;
+                }
+                if ticks == 0 {
+                    ticks = n;
+                } else if n == ticks {
+                    ticks = 0;
+                }
+                i += n;
+                continue;
+            }
+            // A link destination: `](` up to its closing `)`.
+            if ticks == 0 && c == ']' && i + 1 < chars.len() && chars[i + 1] == '(' {
+                let mut j = i + 2;
+                while j < chars.len() && chars[j] != ')' {
+                    j += 1;
+                }
+                for m in masked.iter_mut().take((j + 1).min(chars.len())).skip(i) {
+                    if *m == '"' {
+                        *m = DQ;
+                    } else if *m == '\'' {
+                        *m = SQ;
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+            if ticks > 0 {
+                if c == '"' {
+                    masked[i] = DQ;
+                } else if c == '\'' {
+                    masked[i] = SQ;
+                }
+            }
+            i += 1;
+        }
+        let masked: String = masked.into_iter().collect();
+        craft_text::quotes::smart_quotes(&masked, None, style)
+            .replace(DQ, "\"")
+            .replace(SQ, "'")
+    }
+
     fn content_blocks(&self, content: &str) -> Vec<Block> {
         if self.handout_notes {
             Self::handout_blocks(content)
@@ -15534,7 +15646,7 @@ blockquote {
                     Self::escape_html(&title)
                 ));
                 body.push_str(&self.blocks_html_fragment(
-                    &self.content_blocks(&sheet.content),
+                    &self.export_blocks_quoted(&sheet.content),
                     &mut images,
                     false,
                 ));
@@ -15755,7 +15867,7 @@ blockquote {
                 bb,
                 "\\par\\par\n",
             ));
-            for b in self.content_blocks(&sheet.content) {
+            for b in self.export_blocks_quoted(&sheet.content) {
                 match b {
                     Block::Heading(n, t) => {
                         let style = if n <= 1 {
@@ -16946,7 +17058,7 @@ blockquote {
                 &theme.title,
                 true,
             );
-            for b in self.content_blocks(&sheet.content) {
+            for b in self.export_blocks_quoted(&sheet.content) {
                 match b {
                     Block::Heading(n, t) => {
                         let style = if n <= 1 {
@@ -18533,6 +18645,7 @@ blockquote {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: false,
             present_demo_added: false,
             style_guide_version: 0,
@@ -18724,6 +18837,7 @@ blockquote {
         export_author: String,
         export_language: String,
         export_cover: Option<String>,
+        smart_quotes: bool,
     ) -> WritingApp {
         let mut app = Self::worker_app_base();
         if !sheets.is_empty() {
@@ -18738,6 +18852,7 @@ blockquote {
         app.export_author = export_author;
         app.export_language = export_language;
         app.export_cover = export_cover;
+        app.smart_quotes = smart_quotes;
         app
     }
 
@@ -19607,7 +19722,7 @@ blockquote {
                     !first,
                 ))));
             first = false;
-            for block in self.content_blocks(&sheet.content) {
+            for block in self.export_blocks_quoted(&sheet.content) {
                 let para = match block {
                     Block::Heading(n, t) => {
                         let style = if n <= 1 {
@@ -19735,8 +19850,11 @@ blockquote {
                 continue;
             };
             let title = Self::inferred_title(&sheet.content);
-            let body =
-                self.blocks_html_fragment(&self.content_blocks(&sheet.content), &mut images, true);
+            let body = self.blocks_html_fragment(
+                &self.export_blocks_quoted(&sheet.content),
+                &mut images,
+                true,
+            );
             let chapter = format!(
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>{}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"stylesheet.css\"/></head><body><h1>{}</h1>\n{}</body></html>",
                 Self::escape_xml(&title),
@@ -20246,6 +20364,7 @@ blockquote {
             let export_author = self.export_author.clone();
             let export_language = self.export_language.clone();
             let export_cover = self.export_cover.clone();
+            let smart_quotes = self.smart_quotes;
             let idxs = targets.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -20257,6 +20376,7 @@ blockquote {
                     export_author,
                     export_language,
                     export_cover,
+                    smart_quotes,
                 );
                 let (bytes, mut worker_warnings) = match fmt {
                     ExportFormat::Pdf => app.export_pdf_bytes(&idxs),
@@ -20369,6 +20489,7 @@ blockquote {
             export_author: self.export_author.clone(),
             export_language: self.export_language.clone(),
             export_cover: self.export_cover.clone(),
+            smart_quotes: self.smart_quotes,
             style_guide_added: self.style_guide_added,
             style_guide_version: self.style_guide_version,
             present_demo_added: self.present_demo_added,
@@ -20974,7 +21095,7 @@ blockquote {
             .filter_map(|i| self.sheets.get(*i))
             .map(|s| PreviewDoc {
                 title: Self::inferred_title(&s.content),
-                blocks: self.content_blocks(&s.content),
+                blocks: self.export_blocks_quoted(&s.content),
             })
             .collect()
     }
@@ -24782,6 +24903,16 @@ blockquote {
                                 }
                             }
                         });
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(&mut self.smart_quotes, "Smart quotes")
+                        .on_hover_text(
+                            "Straight quotes become typographic ones in HTML, EPUB, DOCX, ODT, LaTeX, RTF and PDF. The sheet keeps its straight quotes.",
+                        )
+                        .changed()
+                    {
+                        self.save_library();
+                    }
                 });
 
                 ui.horizontal(|ui| {
@@ -33745,6 +33876,7 @@ mod tests {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: false,
             present_demo_added: false,
             style_guide_version: 0,
@@ -34591,6 +34723,7 @@ mod tests {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: app.style_guide_added,
             present_demo_added: app.present_demo_added,
             style_guide_version: app.style_guide_version,
@@ -35442,6 +35575,7 @@ mod tests {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: WritingApp::STYLE_GUIDE_VERSION,
@@ -40856,6 +40990,7 @@ mod tests {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: 0,
@@ -41184,6 +41319,7 @@ mod tests {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: 0,
@@ -41347,6 +41483,7 @@ mod tests {
             export_author: String::new(),
             export_language: "en".to_string(),
             export_cover: None,
+            smart_quotes: false,
             style_guide_added: true,
             present_demo_added: true,
             style_guide_version: 0,
@@ -42871,6 +43008,67 @@ mod tests {
     #[test]
     /// PNG/JPEG/GIF are kept byte for byte; a format only craft-image-codecs
     /// reads is transcoded to PNG so preview and every exporter handle it.
+    /// Smart quotes apply to exports only, and never inside code or a link
+    /// destination.
+    #[test]
+    fn smart_quotes_follow_export_rules() {
+        let style = craft_text::quotes::QuoteStyle::ENGLISH;
+        let quoted =
+            WritingApp::smart_quote_text("He said \"hello\" and 'bye', don't stop.", style);
+        assert_eq!(
+            quoted,
+            "He said \u{201C}hello\u{201D} and \u{2018}bye\u{2019}, don\u{2019}t stop."
+        );
+        let guarded = WritingApp::smart_quote_text(
+            "A `code \"span\"` and [a link](https://example.com/?q=\"x\").",
+            style,
+        );
+        assert!(
+            guarded.contains("`code \"span\"`"),
+            "inline code is untouched: {guarded}"
+        );
+        assert!(
+            guarded.contains("?q=\"x\""),
+            "a link destination is untouched: {guarded}"
+        );
+    }
+
+    #[test]
+    fn smart_quotes_reach_exports_but_not_markdown() {
+        let _storage = isolate_storage();
+        let mut app = sample_app();
+        app.export_language = "en".to_string();
+        app.sheets[0].content = "# Quotes\n\nHe said \"hello\".\n".to_string();
+
+        app.smart_quotes = false;
+        let plain = app.export_html(&[0]);
+        assert!(plain.contains("hello"));
+        assert!(
+            !plain.contains('\u{201C}'),
+            "straight quotes stay straight when the setting is off"
+        );
+
+        app.smart_quotes = true;
+        let md = app.export_markdown(&[0]);
+        assert!(md.contains("\"hello\""), "the sheet stays straight");
+        let html = app.export_html(&[0]);
+        assert!(
+            html.contains("\u{201C}hello\u{201D}"),
+            "HTML gets typographic quotes"
+        );
+        let docx = app.export_docx_bytes(&[0]);
+        let entries = parse_zip_deflate(&docx).expect("valid docx");
+        let document = entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).to_string())
+            .unwrap_or_default();
+        assert!(
+            document.contains("\u{201C}hello\u{201D}"),
+            "DOCX gets them too"
+        );
+    }
+
     #[test]
     fn attachments_take_formats_beyond_the_web_three() {
         let png = test_png_bytes();
@@ -42984,6 +43182,7 @@ mod tests {
             app.export_author.clone(),
             app.export_language.clone(),
             app.export_cover.clone(),
+            app.smart_quotes,
         );
         assert_eq!(worker.export_docx_bytes(&idxs), ui_docx);
         // The EPUB writes when it was made, so compare everything except the
