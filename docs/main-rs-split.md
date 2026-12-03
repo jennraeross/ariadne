@@ -287,3 +287,16 @@ Each step ends in a green `cargo fmt --check && cargo clippy --locked --all-targ
 | 5h | `src/app/{stats,onboarding,menus,search,links,prefs}.rs` | 1,963 | fmt, clippy, 315 tests |
 | 5i | `src/app/{settings,dashboard,keywords,theme_editor}.rs` + export popover | 3,857 | fmt, clippy, 315 tests |
 | 5j | export job, table editor, editor chrome, present images | 1,490 | fmt, clippy, 315 tests |
+| 6a | `src/util.rs`, small types to model/state/storage | 330 | fmt, clippy, 315 tests |
+| 6b | `src/app/state.rs` (WritingApp + new + constants) | 1,290 | fmt, clippy, 315 tests |
+| 6c | `src/app/frame.rs` (eframe::App) | 2,295 | fmt, clippy, 315 tests, screenshot |
+
+## Done
+
+`main.rs` went from 44,553 lines to 253, and the tree is now the one at the
+top of this file: `app/` (features), `model/`, `theme/`, `state/`, `editor/`,
+`export/`, `present/`, `ui/`, `util.rs`, `fonts.rs`, and `tests/`. Every step
+was a verbatim move verified with `cargo fmt --check`,
+`cargo clippy --locked --all-targets` and the 315-test suite; the binary was
+smoke-tested with `--screenshot` at the start and at the end (identical
+180,846-byte image).
