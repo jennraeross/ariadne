@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::{Instant, SystemTime};
 use eframe::egui;
 use egui::{Color32, Vec2};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use crate::icons;
 use crate::{

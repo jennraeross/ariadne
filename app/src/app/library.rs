@@ -1,7 +1,8 @@
 //! The library itself: groups and their nesting, sheets, trash, templates,
 //! and the drag-and-drop rules that reorder them.
 
-use std::time::{Duration, SystemTime};
+use crate::SystemTime;
+use std::time::Duration;
 
 use egui::{Color32, RichText, ScrollArea, Vec2};
 

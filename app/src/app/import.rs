@@ -18,12 +18,12 @@ impl WritingApp {
         let mut skipped = 0usize;
 
         #[cfg(target_arch = "wasm32")]
-        jobs.extend(web_drops_drain());
+        jobs.extend(crate::web_drops_drain());
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in &dropped {
             #[cfg(target_arch = "wasm32")]
-            web_drops_spawn(file.clone(), ctx.clone());
+            crate::web_drops_spawn(file.clone(), ctx.clone());
             #[cfg(not(target_arch = "wasm32"))]
             match file.bytes() {
                 Ok(bytes) => {

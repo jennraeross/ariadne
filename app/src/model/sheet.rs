@@ -1,8 +1,8 @@
 //! Sheets, groups, sections, and the small pickers and filters the library
 //! UI shares.
 
+use crate::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::icons as icon;
 
@@ -262,7 +262,6 @@ pub(crate) enum SidebarSelection {
 }
 
 /// A picker whose answer comes back on a later frame.
-#[cfg(feature = "dialogs")]
 pub(crate) enum PendingDialog {
     ImportManuscript,
     AttachFont,

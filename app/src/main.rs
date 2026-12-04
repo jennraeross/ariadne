@@ -65,7 +65,6 @@ use model::editor::{
     PreviewItem, ReviewFilter, Snapshot,
 };
 pub(crate) use model::library::{AttachedImage, KeywordStyle, SavedLibrary};
-#[cfg(feature = "dialogs")]
 use model::sheet::PendingDialog;
 use model::sheet::{
     group_icon_glyph, new_group_id, new_sheet_id, DropZone, DroppedKind, Group, GroupPayload,

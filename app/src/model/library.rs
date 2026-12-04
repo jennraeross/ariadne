@@ -1,14 +1,14 @@
 //! The on-disk form of the library.
 
+use crate::SystemTime;
 use serde::{Deserialize, Serialize};
-use std::time::SystemTime;
 
 use super::sheet::{epoch_time, Group, Sheet, SidebarSelection};
+use crate::UNIX_EPOCH;
 use crate::{
     default_editor_font_size, default_export_language, default_style_name, default_true, AppTheme,
     ExportFormat, FocusScope, GroupStyle, PresentAspect, SpellDialect, Tombstone,
 };
-use std::time::UNIX_EPOCH;
 
 /// On-disk form of the library. `version` lets future builds migrate.
 #[derive(Serialize, Deserialize)]

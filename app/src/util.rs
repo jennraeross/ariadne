@@ -1,7 +1,8 @@
 //! Small shared helpers: dates, persisted defaults and value sanitisers,
 //! plus the screenshot determinism switch.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Screenshot runs need identical pixels: animations settle instantly and the
 /// caret holds still. Read once; the harness is the only thing that sets it.
