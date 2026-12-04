@@ -80,7 +80,9 @@ impl WritingApp {
         self.history = history;
     }
 
-    /// Persist snapshots; failures are swallowed like the library save.
+    /// Persist snapshots. The sidecar is swapped in atomically so a crash
+    /// cannot leave a torn history file; failures are swallowed like the
+    /// library save.
     /// Browser build: a localStorage slot instead of the sidecar file.
     pub(crate) fn save_history(&self) {
         let raw: std::collections::HashMap<&str, &Vec<Snapshot>> = self
@@ -101,12 +103,7 @@ impl WritingApp {
             let Some(path) = Self::history_path() else {
                 return;
             };
-            if let Some(parent) = path.parent() {
-                if std::fs::create_dir_all(parent).is_err() {
-                    return;
-                }
-            }
-            let _ = std::fs::write(path, text);
+            let _ = Self::atomic_write_relaxed(&path, text.as_bytes());
         }
     }
 

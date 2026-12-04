@@ -955,8 +955,13 @@ impl WritingApp {
         if let Some(id) = apply_custom {
             if self.active_custom.as_deref() != Some(id.as_str()) {
                 self.active_custom = Some(id);
-                self.save_custom_themes();
-                self.status = "Custom theme applied".to_string();
+                let saved = self.save_custom_themes();
+                self.status = if saved {
+                    "Custom theme applied".to_string()
+                } else {
+                    "Custom theme applied for this session only: could not write themes.json"
+                        .to_string()
+                };
             }
         }
         if let Some(which) = open_theme_editor {

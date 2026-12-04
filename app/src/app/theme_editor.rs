@@ -154,8 +154,12 @@ impl WritingApp {
         };
         self.active_custom = Some(id);
         self.theme_draft = None;
-        self.save_custom_themes();
-        self.status = "Theme saved".to_string();
+        let saved = self.save_custom_themes();
+        self.status = if saved {
+            "Theme saved".to_string()
+        } else {
+            "Theme saved for this session only: could not write themes.json".to_string()
+        };
     }
 
     /// Delete a custom theme, falling back to the built-in when active.
@@ -172,8 +176,12 @@ impl WritingApp {
             self.theme_editor = None;
             self.theme_draft = None;
         }
-        self.save_custom_themes();
-        self.status = "Theme deleted".to_string();
+        let saved = self.save_custom_themes();
+        self.status = if saved {
+            "Theme deleted".to_string()
+        } else {
+            "Theme deleted for this session only: could not write themes.json".to_string()
+        };
     }
 
     /// Duplicate a custom theme under a fresh name (not activated).
@@ -184,8 +192,12 @@ impl WritingApp {
         let name = self.unused_custom_name(&format!("{} copy", src.name), None);
         self.custom_themes
             .push(custom_theme::CustomTheme::new(name.clone(), src.keys));
-        self.save_custom_themes();
-        self.status = format!("Duplicated as {name}");
+        let saved = self.save_custom_themes();
+        self.status = if saved {
+            format!("Duplicated as {name}")
+        } else {
+            format!("Duplicated as {name} for this session only: could not write themes.json")
+        };
     }
 
     /// Write a custom theme to a `.json` file.

@@ -93,20 +93,18 @@ pub fn load_all(dir: Option<PathBuf>) -> (Vec<CustomTheme>, Option<String>) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_all(dir: Option<PathBuf>, themes: &[CustomTheme], active: Option<&str>) {
+pub fn save_all(dir: Option<PathBuf>, themes: &[CustomTheme], active: Option<&str>) -> bool {
     let Some(dir) = dir else {
-        return;
+        return false;
     };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
     let file = ThemesFile {
         themes: themes.to_vec(),
         active: active.map(|s| s.to_string()),
     };
-    if let Ok(text) = serde_json::to_string_pretty(&file) {
-        let _ = std::fs::write(themes_path(&dir), text);
-    }
+    let Ok(text) = serde_json::to_string_pretty(&file) else {
+        return false;
+    };
+    crate::WritingApp::atomic_write_relaxed(&themes_path(&dir), text.as_bytes())
 }
 
 /// Browser build: themes persist in `localStorage` under [`THEMES_KEY`]
@@ -125,14 +123,15 @@ pub fn load_all(_dir: Option<PathBuf>) -> (Vec<CustomTheme>, Option<String>) {
 
 /// Browser build: see [`load_all`].
 #[cfg(target_arch = "wasm32")]
-pub fn save_all(_dir: Option<PathBuf>, themes: &[CustomTheme], active: Option<&str>) {
+pub fn save_all(_dir: Option<PathBuf>, themes: &[CustomTheme], active: Option<&str>) -> bool {
     let file = ThemesFile {
         themes: themes.to_vec(),
         active: active.map(|s| s.to_string()),
     };
-    if let Ok(text) = serde_json::to_string(&file) {
-        crate::web::store_text(crate::web::THEMES_KEY, &text);
-    }
+    let Ok(text) = serde_json::to_string(&file) else {
+        return false;
+    };
+    crate::web::store_text(crate::web::THEMES_KEY, &text)
 }
 
 /// Linear mix of two sRGB colors. Good enough for tints and washes.
@@ -395,7 +394,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let themes = vec![CustomTheme::new("Mine".to_string(), sample_dark())];
         let id = themes[0].id.clone();
-        save_all(Some(dir.clone()), &themes, Some(&id));
+        assert!(save_all(Some(dir.clone()), &themes, Some(&id)));
+        // No data directory means the write cannot happen; callers rely on
+        // the false result to avoid claiming the theme was persisted.
+        assert!(!save_all(None, &themes, Some(&id)));
         let (back, active) = load_all(Some(dir.clone()));
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].keys, sample_dark());

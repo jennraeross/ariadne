@@ -447,8 +447,14 @@ impl WritingApp {
                         let id = t.id.clone();
                         self.custom_themes.push(t);
                         self.active_custom = Some(id);
-                        self.save_custom_themes();
-                        self.status = format!("Imported {name}");
+                        let saved = self.save_custom_themes();
+                        self.status = if saved {
+                            format!("Imported {name}")
+                        } else {
+                            format!(
+                                "Imported {name} for this session only: could not write themes.json"
+                            )
+                        };
                     }
                 },
             },

@@ -91,12 +91,12 @@ impl WritingApp {
     }
 
     /// Persist custom themes and the active selection (per-machine file).
-    pub(crate) fn save_custom_themes(&mut self) {
+    pub(crate) fn save_custom_themes(&self) -> bool {
         custom_theme::save_all(
             Self::library_dir(),
             &self.custom_themes,
             self.active_custom.as_deref(),
-        );
+        )
     }
 
     /// Whether in-app update checks may run. Headless screenshot runs,
