@@ -13,6 +13,17 @@ use crate::{
 use eframe::egui;
 use egui::{Color32, FontId, RichText, ScrollArea, Vec2};
 
+/// Headerbar actions triggered by this frame's global shortcuts.
+#[derive(Clone, Copy)]
+struct BarKeys {
+    search: bool,
+    new: bool,
+    settings: bool,
+    goals: bool,
+    export: bool,
+    present: bool,
+}
+
 impl eframe::App for WritingApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // A pending debounce or an earlier failure must not cost the last
@@ -90,7 +101,7 @@ impl eframe::App for WritingApp {
         raw.events = events;
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         #[cfg(feature = "dialogs")]
@@ -302,21 +313,6 @@ impl eframe::App for WritingApp {
             self.save_library();
             self.status = "View: editor only".to_string();
         }
-        // Tooltip hint helper: renders as ⌘P on macOS, Ctrl+P elsewhere.
-        let hint = |ctx: &egui::Context, label: &str, mods: egui::Modifiers, key: egui::Key| {
-            format!("{label} ({})", Self::shortcut_label(ctx, mods, key))
-        };
-        let hint_cmd = |ctx: &egui::Context, label: &str, key: egui::Key| {
-            hint(ctx, label, egui::Modifiers::COMMAND, key)
-        };
-        let _hint_cmd_alt = |ctx: &egui::Context, label: &str, key: egui::Key| {
-            hint(
-                ctx,
-                label,
-                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-                key,
-            )
-        };
         // Presentation transport (arrows/pgup/pgdn/Esc) lives outside the
         // find-bar guard: it is itself guarded on popups and text fields.
         self.present_key_transport(ctx);
@@ -333,6 +329,106 @@ impl eframe::App for WritingApp {
             }
         }
 
+        self.show_top_panel(
+            ui,
+            BarKeys {
+                search: key_search,
+                new: key_new,
+                settings: key_settings,
+                goals: key_goals,
+                export: key_export,
+                present: key_present,
+            },
+        );
+
+        if key_sidebars {
+            let show = !(self.library_visible && self.sheets_visible);
+            self.library_visible = show;
+            self.sheets_visible = show;
+            self.save_library();
+        }
+        let nav_back_key =
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket));
+        let nav_forward_key =
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::CloseBracket));
+        if nav_back_key {
+            self.navigate_back();
+        }
+        if nav_forward_key {
+            self.navigate_forward();
+        }
+        // Review and History keep keyboard access even though the header
+        // now carries a single dashboard button.
+        if key_style {
+            if self.grammar.style_visible {
+                self.close_dashboard();
+            } else {
+                self.goals_visible = false;
+                self.history_open = false;
+                self.grammar.style_visible = true;
+                self.save_library();
+            }
+        }
+        if key_history {
+            if self.history_open {
+                self.close_dashboard();
+            } else {
+                self.goals_visible = false;
+                self.grammar.style_visible = false;
+                self.history_open = true;
+                self.save_library();
+            }
+        }
+
+        // Keyboard modifiers for shift / cmd+click multi-select in the tree
+        // and the sheet list below.
+        let mods = ctx.input(|i| i.modifiers);
+        if !self.zen_mode {
+            self.handle_sidebar_swipe(ctx);
+        }
+        self.maybe_autosnapshot();
+        // Presenting hides both sidebars (session-only: the remembered
+        // flags are untouched, so everything reappears on End exactly as
+        // it was). This also keeps the narrow/wide flip point predictable:
+        // it no longer depends on sidebar widths.
+        let chrome_visible = !self.present_window_open;
+        // On a tiling-WM tile (~900–1000pt) a third sidebar would squeeze
+        // the editor to nothing. When the dashboard is open at that width,
+        // give it the library's space; the library returns as soon as the
+        // dashboard closes.
+        let dashboard_open = self.dashboard_open();
+        let screen_width = ctx.viewport_rect().width();
+        let narrow_dashboard = dashboard_open && screen_width < 1100.0;
+        // Below ~980pt even the sheet list leaves no readable measure next
+        // to the dashboard. Treat the dashboard as the sheet-navigation
+        // surface for that width; closing it brings the list back.
+        let very_narrow_dashboard = dashboard_open && screen_width < 980.0;
+        self.show_groups_panel(ui, ctx, chrome_visible, narrow_dashboard);
+
+        self.show_sheets_panel(ui, ctx, chrome_visible, very_narrow_dashboard, mods);
+
+        self.show_dashboard_panel(ui, dashboard_open);
+
+        self.show_status_bar(ui);
+
+        self.show_central_panel(ctx, ui);
+
+        self.show_overlays(ctx, _frame);
+    }
+}
+
+/// Frame sections, split out of `ui()` so each panel reads on its own.
+impl WritingApp {
+    /// Tooltip hint: renders as ⌘P on macOS, Ctrl+P elsewhere.
+    fn hint(ctx: &egui::Context, label: &str, mods: egui::Modifiers, key: egui::Key) -> String {
+        format!("{label} ({})", Self::shortcut_label(ctx, mods, key))
+    }
+
+    fn hint_cmd(ctx: &egui::Context, label: &str, key: egui::Key) -> String {
+        Self::hint(ctx, label, egui::Modifiers::COMMAND, key)
+    }
+
+    fn show_top_panel(&mut self, ui: &mut egui::Ui, keys: BarKeys) {
         // Zen mode hides every chrome panel, leaving only the editor.
         // Popups (search, settings, export) still open via shortcuts.
         egui::Panel::top("top")
@@ -467,27 +563,27 @@ impl eframe::App for WritingApp {
                                 FontId::proportional(9.5),
                                 self.theme.text_faint(),
                             );
-                            if search_resp.clicked() || key_search {
+                            if search_resp.clicked() || keys.search {
                                 self.search_open = true;
                                 self.search_focus = true;
                             }
-                            if key_new {
+                            if keys.new {
                                 self.create_sheet();
                             }
-                            if key_settings {
+                            if keys.settings {
                                 self.settings_open = !self.settings_open;
                             }
-                            if key_goals {
+                            if keys.goals {
                                 if self.goals_visible {
                                     self.close_dashboard();
                                 } else {
                                     self.open_dashboard_overview();
                                 }
                             }
-                            if key_export {
+                            if keys.export {
                                 self.show_export_popover = !self.show_export_popover;
                             }
-                            if key_present {
+                            if keys.present {
                                 self.toggle_present();
                             }
                             // Named actions on the right; everything occasional folds
@@ -495,14 +591,13 @@ impl eframe::App for WritingApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let gear =
-                                        Self::header_button(
-                                            ui,
-                                            RichText::new(icon::GEAR).size(16.0),
-                                        )
-                                        .on_hover_text(
-                                            hint_cmd(ui.ctx(), "Settings", egui::Key::Comma),
-                                        );
+                                    let gear = Self::header_button(
+                                        ui,
+                                        RichText::new(icon::GEAR).size(16.0),
+                                    )
+                                    .on_hover_text(
+                                        Self::hint_cmd(ui.ctx(), "Settings", egui::Key::Comma),
+                                    );
                                     if matches!(
                                         self.update_state.status,
                                         UpdateStatus::Available { .. }
@@ -583,19 +678,21 @@ impl eframe::App for WritingApp {
                                         .on_hover_text(if self.present_window_open {
                                             "End presentation".to_string()
                                         } else {
-                                            hint_cmd(ui.ctx(), "Present", egui::Key::P)
+                                            Self::hint_cmd(ui.ctx(), "Present", egui::Key::P)
                                         });
                                     if present.clicked() {
                                         self.toggle_present();
                                     }
-                                    let export =
-                                        ui.add(egui::Button::new(
+                                    let export = ui
+                                        .add(egui::Button::new(
                                             RichText::new(format!("Export  {}", icon::CARET_DOWN))
                                                 .size(10.5),
                                         ))
-                                        .on_hover_text(
-                                            hint_cmd(ui.ctx(), "Share / export", egui::Key::E),
-                                        );
+                                        .on_hover_text(Self::hint_cmd(
+                                            ui.ctx(),
+                                            "Share / export",
+                                            egui::Key::E,
+                                        ));
                                     if export.clicked() {
                                         self.show_export_popover = !self.show_export_popover;
                                     }
@@ -605,69 +702,15 @@ impl eframe::App for WritingApp {
                     );
                 },
             );
+    }
 
-        if key_sidebars {
-            let show = !(self.library_visible && self.sheets_visible);
-            self.library_visible = show;
-            self.sheets_visible = show;
-            self.save_library();
-        }
-        let nav_back_key =
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket));
-        let nav_forward_key =
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::CloseBracket));
-        if nav_back_key {
-            self.navigate_back();
-        }
-        if nav_forward_key {
-            self.navigate_forward();
-        }
-        // Review and History keep keyboard access even though the header
-        // now carries a single dashboard button.
-        if key_style {
-            if self.grammar.style_visible {
-                self.close_dashboard();
-            } else {
-                self.goals_visible = false;
-                self.history_open = false;
-                self.grammar.style_visible = true;
-                self.save_library();
-            }
-        }
-        if key_history {
-            if self.history_open {
-                self.close_dashboard();
-            } else {
-                self.goals_visible = false;
-                self.grammar.style_visible = false;
-                self.history_open = true;
-                self.save_library();
-            }
-        }
-
-        // Keyboard modifiers for shift / cmd+click multi-select in the tree
-        // and the sheet list below.
-        let mods = ctx.input(|i| i.modifiers);
-        if !self.zen_mode {
-            self.handle_sidebar_swipe(ctx);
-        }
-        self.maybe_autosnapshot();
-        // Presenting hides both sidebars (session-only: the remembered
-        // flags are untouched, so everything reappears on End exactly as
-        // it was). This also keeps the narrow/wide flip point predictable:
-        // it no longer depends on sidebar widths.
-        let chrome_visible = !self.present_window_open;
-        // On a tiling-WM tile (~900–1000pt) a third sidebar would squeeze
-        // the editor to nothing. When the dashboard is open at that width,
-        // give it the library's space; the library returns as soon as the
-        // dashboard closes.
-        let dashboard_open = self.dashboard_open();
-        let screen_width = ctx.viewport_rect().width();
-        let narrow_dashboard = dashboard_open && screen_width < 1100.0;
-        // Below ~980pt even the sheet list leaves no readable measure next
-        // to the dashboard. Treat the dashboard as the sheet-navigation
-        // surface for that width; closing it brings the list back.
-        let very_narrow_dashboard = dashboard_open && screen_width < 980.0;
+    fn show_groups_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        chrome_visible: bool,
+        narrow_dashboard: bool,
+    ) {
         let _ = egui::Panel::left("groups")
             .resizable(true)
             .default_size(200.0)
@@ -1403,7 +1446,16 @@ impl eframe::App for WritingApp {
                     }
                 },
             );
+    }
 
+    fn show_sheets_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        chrome_visible: bool,
+        very_narrow_dashboard: bool,
+        mods: egui::Modifiers,
+    ) {
         let _ = egui::Panel::left("sheets")
             .resizable(true)
             .default_size(290.0)
@@ -2080,7 +2132,9 @@ impl eframe::App for WritingApp {
                     }
                 },
             );
+    }
 
+    fn show_dashboard_panel(&mut self, ui: &mut egui::Ui, dashboard_open: bool) {
         let _ = egui::Panel::right("dashboard")
             .resizable(true)
             .default_size(300.0)
@@ -2099,7 +2153,9 @@ impl eframe::App for WritingApp {
             .show_collapsible(ui, &mut (dashboard_open && !self.zen_mode), |ui| {
                 self.show_dashboard_sidebar(ui);
             });
+    }
 
+    fn show_status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
@@ -2178,7 +2234,9 @@ impl eframe::App for WritingApp {
                     });
                 },
             );
+    }
 
+    fn show_central_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -2312,7 +2370,9 @@ impl eframe::App for WritingApp {
                     } // else: not presenting — show the editor above.
                 });
             });
+    }
 
+    fn show_overlays(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show_style_editor(ctx);
         self.show_export_popover(ctx);
         self.show_template_popup(ctx);
