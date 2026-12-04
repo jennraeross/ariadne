@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (software centres, Flathub). package.sh fills in @VERSION@ and @DATE@. -->
+<component type="desktop-application">
+  <id>io.jennraeross.ariadne</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Ariadne</name>
+  <summary>A cross-platform writing workspace</summary>
+  <developer id="io.jennraeross">
+    <name>Jenn Royleance</name>
+  </developer>
+  <description>
+    <p>
+      Ariadne is a writing workspace: a library of groups and sheets, a Markdown editor with live
+      word counts and goals, and styled export to Markdown, HTML, PDF, Word, Rich Text, LaTeX and
+      ePub.
+    </p>
+    <p>
+      Word, OpenDocument, Rich Text, HTML and EPUB manuscripts can be imported. Spelling and
+      grammar checking, keywords, search and optional Google Drive sync are built in. No account
+      is needed.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.jennraeross.ariadne.desktop</launchable>
+  <icon type="stock">io.jennraeross.ariadne</icon>
+  <url type="homepage">https://github.com/jennraeross/ariadne</url>
+  <url type="bugtracker">https://github.com/jennraeross/ariadne/issues</url>
+  <categories>
+    <category>Office</category>
+    <category>TextEditor</category>
+  </categories>
+  <keywords>
+    <keyword>writing</keyword>
+    <keyword>markdown</keyword>
+    <keyword>manuscript</keyword>
+    <keyword>novel</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Library, sheets and editor</caption>
+      <image type="source">https://raw.githubusercontent.com/jennraeross/ariadne/main/app/assets/screenshots/hero.png</image>
+    </screenshot>
+  </screenshots>
+  <requires>
+    <display_length compare="ge">700</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <provides>
+    <binary>ariadne</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

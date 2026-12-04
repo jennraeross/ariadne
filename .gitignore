@@ -34,3 +34,6 @@ inbox/
 
 # Env / secrets
 .env
+
+# Linux packages (dist/linux/package.sh, flatpak-bundle.sh)
+/dist/release/

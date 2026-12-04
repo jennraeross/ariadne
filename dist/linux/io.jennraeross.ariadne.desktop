@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Ariadne
+GenericName=Writing Workspace
+Comment=A pure-Rust, cross-platform writing workspace
+Exec=ariadne %F
+TryExec=ariadne
+Icon=io.jennraeross.ariadne
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.jennraeross.ariadne
+Categories=Office;TextEditor;
+Keywords=writing;markdown;manuscript;novel;editor;

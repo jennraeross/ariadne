@@ -1,0 +1,42 @@
+# Flatpak manifest for the single-file bundle attached to each release
+# (ariadne-<version>-linux-<arch>.flatpak). Build it with dist/linux/flatpak-bundle.sh.
+#
+# It repackages the release's own .deb (built by package.sh) instead of compiling Rust inside
+# flatpak-builder: no network or vendored crates during the build, and the same binary as the .deb
+# and the AppImage. The script unpacks the .deb into `stage/` next to a copy of this file. The
+# binary needs glibc >= 2.35 and loads X11, Wayland, xkbcommon and EGL/GL at runtime; the
+# freedesktop runtime has all of them, and the GPU driver comes from its GL extension.
+id: io.jennraeross.ariadne
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: ariadne
+finish-args:
+  # Display: Wayland first; X11 only when no Wayland compositor is running.
+  - --socket=wayland
+  - --socket=fallback-x11
+  # X11 shared memory (MIT-SHM); without it the X11 fallback is slow.
+  - --share=ipc
+  # OpenGL rendering.
+  - --device=dri
+  # Files opened from the disk (Open Files) are kept by their real paths and read again on the
+  # next start, so they must stay reachable where they are, not only through the portal.
+  - --filesystem=home
+  # Spelling for languages other than English: the host's Hunspell dictionaries (the runtime has
+  # none), which host-os shows under /run/host/usr.
+  - --filesystem=host-os:ro
+  - --env=WORDCRAFT_DICTIONARIES=/run/host/usr/share/hunspell
+  # Google Drive sync, the OAuth sign-in (a localhost redirect) and update checks.
+  - --share=network
+modules:
+  - name: ariadne
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 usr/bin/ariadne /app/bin/ariadne
+      - install -Dm644 usr/share/applications/io.jennraeross.ariadne.desktop /app/share/applications/io.jennraeross.ariadne.desktop
+      # Already has the release's version and date filled in by package.sh.
+      - install -Dm644 usr/share/metainfo/io.jennraeross.ariadne.metainfo.xml /app/share/metainfo/io.jennraeross.ariadne.metainfo.xml
+      - mkdir -p /app/share/icons /app/share/doc && cp -R usr/share/icons/hicolor /app/share/icons/ && cp -R usr/share/doc/ariadne /app/share/doc/
+    sources:
+      - type: dir
+        path: stage

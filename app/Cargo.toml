@@ -103,21 +103,6 @@ egui_kittest = { version = "0.37", git = "https://github.com/storytold/egui", re
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
-[package.metadata.deb]
-maintainer = "Jenn Royleance <jenn.rae.ross@gmail.com>"
-copyright = "2026, Jenn Royleance"
-section = "editors"
-depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0"
-extended-description = """\
-A pure-Rust, cross-platform writing workspace: library and sheets sidebar, \
-Markdown editing with live counts, and styled export to Markdown, HTML, PDF, \
-Word, Rich Text, and ePub."""
-assets = [
-  "$auto",
-  ["assets/ariadne.desktop", "usr/share/applications/", "644"],
-  ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/ariadne.png", "644"],
-]
-
 [profile.release]
 opt-level = 2
 # Keep release artifacts small (and the macOS runner's disk happier).
