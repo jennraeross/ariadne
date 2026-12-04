@@ -156,9 +156,19 @@ fn main_web() {
     });
 }
 
+/// The desktop id: the Wayland app id and X11 class of the window, which desktops match to the
+/// installed `<APP_ID>.desktop` file and icon (dist/linux, the Flatpak id).
+#[cfg(not(target_arch = "wasm32"))]
+pub const APP_ID: &str = "io.jennraeross.ariadne";
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main_native() -> eframe::Result<()> {
     let args: Vec<String> = env::args().collect();
+    // Answered without opening a window: the packaging scripts check the packaged binary starts.
+    if args.iter().skip(1).any(|a| a == "--version") {
+        println!("ariadne {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut screenshot_path: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
@@ -174,6 +184,7 @@ fn main_native() -> eframe::Result<()> {
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([700.0, 420.0])
         .with_title("Ariadne")
+        .with_app_id(APP_ID)
         .with_icon(load_app_icon());
     if let Some(ws) = initial_window {
         viewport = viewport.with_inner_size(ws.builder_size());

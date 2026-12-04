@@ -1,0 +1,93 @@
+# The .deb and .rpm packages (nfpm: https://nfpm.goreleaser.com). package.sh stages the file tree,
+# puts its path in place of ${STAGE} (nfpm doesn't expand variables in `src`) and exports VERSION,
+# NFPM_ARCH and NFPM_RELEASE.
+name: ariadne
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+# semver: 0.10.0-rc.1 becomes 0.10.0~rc.1, so a pre-release sorts before its release.
+version_schema: semver
+release: ${NFPM_RELEASE}
+section: editors
+priority: optional
+maintainer: Jenn Royleance <jenn.rae.ross@gmail.com>
+homepage: https://github.com/jennraeross/ariadne
+license: MIT
+description: |-
+  A cross-platform writing workspace.
+  A pure-Rust, cross-platform writing workspace: library and sheets sidebar,
+  Markdown editing with live counts, and styled export to Markdown, HTML, PDF,
+  Word, Rich Text, and ePub.
+
+# The binary links only glibc (package.sh's GLIBC) directly. Windowing (X11, Wayland, xkbcommon)
+# and OpenGL (EGL or GLX) are loaded at runtime, so they are listed here rather than found in the
+# ELF file.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libxkbcommon0
+      # winit's X11 backend loads it; only Qt pulls it in, so GTK desktops may not have it
+      - libxkbcommon-x11-0
+      - libegl1 | libgl1
+    recommends:
+      - libwayland-client0
+      - libwayland-egl1
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      # file dialogs go through the desktop portal
+      - xdg-desktop-portal
+    suggests:
+      # spelling for languages other than English
+      - hunspell-dictionary
+    scripts:
+      postinstall: dist/linux/postinst.sh
+      postremove: dist/linux/postinst.sh
+  rpm:
+    depends:
+      - glibc >= 2.35
+      - libxkbcommon
+      - libxkbcommon-x11
+      - (libglvnd-egl or libglvnd-glx)
+    recommends:
+      - libwayland-client
+      - libwayland-egl
+      - libX11
+      - libX11-xcb
+      - libXcursor
+      - libXi
+      - libXrandr
+      - xdg-desktop-portal
+    # Fedora's file triggers refresh the desktop and icon caches.
+
+contents:
+  - src: ${STAGE}/usr/bin/ariadne
+    dst: /usr/bin/ariadne
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/share/applications/io.jennraeross.ariadne.desktop
+    dst: /usr/share/applications/io.jennraeross.ariadne.desktop
+  - src: ${STAGE}/usr/share/metainfo/io.jennraeross.ariadne.metainfo.xml
+    dst: /usr/share/metainfo/io.jennraeross.ariadne.metainfo.xml
+  - src: ${STAGE}/usr/share/icons/hicolor/
+    dst: /usr/share/icons/hicolor/
+    type: tree
+  # Debian keeps the licence beside the readme; RPM distributions under /usr/share/licenses.
+  - src: ${STAGE}/usr/share/doc/ariadne/
+    dst: /usr/share/doc/ariadne/
+    type: tree
+    packager: deb
+  - src: ${STAGE}/usr/share/doc/ariadne/README.md
+    dst: /usr/share/doc/ariadne/README.md
+    type: doc
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/ariadne/LICENSE-MIT
+    dst: /usr/share/licenses/ariadne/LICENSE-MIT
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/ariadne/Phosphor-LICENSE.txt
+    dst: /usr/share/licenses/ariadne/Phosphor-LICENSE.txt
+    type: license
+    packager: rpm

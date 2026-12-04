@@ -135,48 +135,101 @@ jobs:
 
   build-linux:
     needs: check-tag
-    runs-on: ubuntu-latest
+    # dist/linux/package.sh links against glibc 2.35 with cargo-zigbuild, whatever this runner
+    # has: a plain `cargo build` on ubuntu-latest needs the runner's glibc, which Ubuntu 24.04,
+    # 22.04 and Linux Mint don't have. The packages run on Ubuntu 22.04, Debian 12 and newer.
+    runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.check-tag.outputs.version }}
       ARIADNE_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       ARIADNE_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      ZIG_VERSION: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      CARGO_ZIGBUILD_VERSION: 0.24.1
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app -> target
-      - name: Install Linux GUI build dependencies
+      - name: Build dependencies and packaging tools
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev xvfb
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
-      - name: Build .deb (compiles release + packages)
-        run: cargo deb --locked
-        working-directory: app
-      - name: Portable tarball
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev xvfb \
+            desktop-file-utils appstream zsync
+      - name: zig and cargo-zigbuild (linking against an older glibc)
         run: |
-          mkdir -p portable
-          cp app/target/release/ariadne portable/
-          cp app/assets/ariadne.desktop portable/
-          cp app/assets/icon-256.png portable/ariadne.png
-          tar -czf "ariadne-${VERSION}-linux-x86_64.tar.gz" -C portable .
+          set -euo pipefail
+          zig="zig-x86_64-linux-$ZIG_VERSION"
+          curl --proto '=https' -fsSL -o "$RUNNER_TEMP/$zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/$zig.tar.xz" | sha256sum -c -
+          tar -C "$HOME" -xf "$RUNNER_TEMP/$zig.tar.xz"
+          echo "$HOME/$zig" >> "$GITHUB_PATH"
+          cargo install --locked "cargo-zigbuild@$CARGO_ZIGBUILD_VERSION"
+      - uses: storytold/craft-common-actions/actions/install-nfpm@main
+      - name: Build and package (tar.gz, deb, rpm, AppImage)
+        run: dist/linux/package.sh
       - name: Smoke test (screenshot under Xvfb)
         run: |
-          xvfb-run -a ./app/target/release/ariadne --screenshot /tmp/smoke.png
+          xvfb-run -a ./app/target/x86_64-unknown-linux-gnu/release/ariadne --screenshot /tmp/smoke.png
           test $(stat -c%s /tmp/smoke.png) -gt 10000
+      - name: Check the .deb installs on Ubuntu 22.04
+        run: |
+          docker run --rm -v "$PWD/dist/release:/packages:ro" ubuntu:22.04 bash -euxc '
+            apt-get update
+            apt-get install -y /packages/*.deb
+            ariadne --version
+            dpkg -L ariadne | grep -E "bin/ariadne|applications/|metainfo/|256x256"
+            apt-get remove -y ariadne
+            test ! -e /usr/bin/ariadne
+          '
+      - name: Check the RPM installs and removes on Fedora
+        run: |
+          docker run --rm -v "$PWD/dist/release:/packages:ro" fedora:latest bash -euxc '
+            dnf install -y /packages/*.rpm
+            ariadne --version
+            test -s /usr/share/applications/io.jennraeross.ariadne.desktop
+            test -s /usr/share/metainfo/io.jennraeross.ariadne.metainfo.xml
+            test -s /usr/share/icons/hicolor/256x256/apps/io.jennraeross.ariadne.png
+            test -s /usr/share/licenses/ariadne/LICENSE-MIT
+            rpm -V ariadne
+            dnf remove -y ariadne
+            test ! -e /usr/bin/ariadne
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
-          path: |
-            app/target/debian/*.deb
-            ariadne-*.tar.gz
+          path: dist/release/*
+          if-no-files-found: error
+
+  build-flatpak:
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/linux-packages
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          # flatpak-builder runs eu-strip (elfutils), and appstream compose needs the SVG loader.
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils librsvg2-common
+          # Ubuntu 24.04 blocks the unprivileged user namespaces bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build the Flatpak bundle
+        run: dist/linux/flatpak-bundle.sh dist/linux-packages/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/release/*.flatpak
+          if-no-files-found: error
 
   publish:
-    needs: [check-tag, build-macos, build-windows, build-linux]
+    needs: [check-tag, build-macos, build-windows, build-linux, build-flatpak]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.check-tag.outputs.version }}
