@@ -45,7 +45,8 @@ coherent — it is simply holding seven subsystems at once.
 
 ```
 src/
-  main.rs                 160   entry points only (web + native), mod list
+  main.rs                  10   binary entry point (`ariadne::run()`)
+  lib.rs                  253   mod list, re-exports, run(), web/native startup
   app/
     mod.rs                950   WritingApp struct, new(), defaults, small glue
     frame.rs             2280   eframe::App, raw input hook, frame skeleton
@@ -300,6 +301,11 @@ was a verbatim move verified with `cargo fmt --check`,
 `cargo clippy --locked --all-targets` and the 315-test suite; the binary was
 smoke-tested with `--screenshot` at the start and at the end (identical
 180,846-byte image).
+
+The wiring then moved into `src/lib.rs` (module list, re-exports, `run()` and
+the web/native startup), leaving `main.rs` as the arguments-free entry point
+that applies the Windows GUI-subsystem attribute and calls `ariadne::run()`.
+Unit tests now build against the library target.
 
 ## Follow-up tidying (done)
 
