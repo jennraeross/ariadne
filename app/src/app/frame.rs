@@ -24,6 +24,15 @@ struct BarKeys {
     present: bool,
 }
 
+/// Per-frame context shared by every card in the sheet list.
+struct SheetCardList<'a> {
+    display_visible: &'a [usize],
+    visible: &'a [usize],
+    dnd_enabled: bool,
+    in_trash: bool,
+    mods: egui::Modifiers,
+}
+
 /// Interactions collected while drawing the sheet cards, applied after the
 /// scroll area closes.
 #[derive(Default)]
@@ -1814,244 +1823,24 @@ impl WritingApp {
         signals: &mut SheetListSignals,
     ) {
         let mods = ui.ctx().input(|i| i.modifiers);
+        let list = SheetCardList {
+            display_visible,
+            visible,
+            dnd_enabled,
+            in_trash,
+            mods,
+        };
         ui.spacing_mut().item_spacing.y = 4.0;
         let mut material_header = false;
         for &idx in display_visible {
-            let card = self.sheet_title_preview(idx);
-            let display_title = card.0.clone();
-            let preview = card.1.clone();
-            let selected = self.is_selected(idx);
-            let width = ui.available_width();
-            let (words, _) = self.sheet_metrics(idx);
-            let material = self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
-            let favorite = self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
-            if grouped_material && material && !material_header {
-                material_header = true;
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("MATERIAL")
-                        .size(9.2)
-                        .strong()
-                        .color(self.theme.text_faint()),
-                );
-                ui.add_space(2.0);
-            }
-            let reading = Self::reading_minutes(words);
-            let age = self
-                .sheets
-                .get(idx)
-                .map(|s| {
-                    let at = s
-                        .modified
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    Self::snapshot_age(Self::now_secs(), at)
-                })
-                .unwrap_or_default();
-            let bg = if selected {
-                // Opaque: a translucent tint paints over whatever
-                // is behind it, and a second coat (selection, hover)
-                // doubles it into a fill the text cannot sit on.
-                flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
-            } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
-                self.theme.card_hover()
-            } else {
-                self.theme.bg_sheets()
-            };
-            let render_card = |ui: &mut egui::Ui| {
-                egui::Frame::new()
-                    .fill(bg)
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 12,
-                        top: 7,
-                        bottom: 7,
-                    })
-                    .outer_margin(egui::Margin {
-                        left: 8,
-                        right: 8,
-                        top: 1,
-                        bottom: 1,
-                    })
-                    .show(ui, |ui| {
-                        // 12+12 inner and 8+8 outer come out of
-                        // the row width; subtract all of it.
-                        const CARD_CHROME: f32 = 40.0;
-                        ui.set_min_width(width - CARD_CHROME);
-                        ui.set_max_width(width - CARD_CHROME);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(display_title.clone())
-                                        .strong()
-                                        .size(12.5)
-                                        .color(self.theme.text_bright()),
-                                );
-                                let mut meta = format!("{words} words · {reading} min");
-                                if favorite {
-                                    meta = format!("{} {meta}", icon::STAR);
-                                }
-                                if material {
-                                    meta.push_str(" · Material");
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(RichText::new(meta).size(9.5).color(
-                                            if material {
-                                                self.theme.accent()
-                                            } else {
-                                                self.theme.text_dim()
-                                            },
-                                        ));
-                                    },
-                                );
-                            });
-                            // One line, cut at the pane edge: the
-                            // preview is how a sheet is recognised.
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(preview.clone())
-                                        .size(10.5)
-                                        .color(self.theme.text_faint()),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    })
-                    .response
-            };
-            // One click-and-drag interaction for the whole card,
-            // so egui applies its press-then-decide grace:
-            // plain clicks select, real drags reorder.
-            let card_resp = render_card(ui).on_hover_text(format!("Edited {age}"));
-            let card_rect = card_resp.rect;
-            if selected {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(
-                        card_rect.left_top() + egui::vec2(2.0, 10.0),
-                        egui::vec2(3.0, (card_rect.height() - 20.0).max(8.0)),
-                    ),
-                    1.5,
-                    self.theme.accent(),
-                );
-            }
-            let resp = if dnd_enabled {
-                ui.interact(
-                    card_rect,
-                    egui::Id::unique(("sheet-drag", idx)),
-                    egui::Sense::click_and_drag(),
-                )
-            } else {
-                card_resp.interact(egui::Sense::click())
-            };
-            // Grace means is_being_dragged is only true after
-            // real movement, so the ghost never flashes on a
-            // plain click.
-            if dnd_enabled
-                && ui
-                    .ctx()
-                    .is_being_dragged(egui::Id::unique(("sheet-drag", idx)))
-            {
-                egui::DragAndDrop::set_payload(ui.ctx(), idx);
-                Self::drag_ghost(ui, egui::Id::unique(("sheet-drag", idx)), |ui| {
-                    render_card(ui);
-                });
-            }
-            // The card halves are the drop zones: top half
-            // inserts before, bottom half after. Highlight
-            // always marks exactly where the drop lands.
-            //
-            // Geometry-gated, not `dnd_hover_payload`-gated:
-            // the tooltip drag ghost covers the pointer, so
-            // egui hit-testing clears `contains_pointer`
-            // for the cards below it and those helpers never
-            // fire mid-drag. The pointer position plus this
-            // card's own rect is the same test without the
-            // occlusion problem.
-            if dnd_enabled {
-                let zone_at = |p: egui::Pos2| {
-                    Self::drop_zone(card_rect.top(), card_rect.height(), p.y, false)
-                };
-                if let Some(p) = ui.ctx().pointer_interact_pos() {
-                    if card_rect.contains(p) {
-                        if let Some(dragged) = egui::DragAndDrop::payload::<usize>(ui.ctx()) {
-                            let after = zone_at(p) == DropZone::After;
-                            let moving = self.move_block(display_visible, *dragged);
-                            if Self::reordered_visible(visible, &moving, Some(idx), after).is_some()
-                            {
-                                signals.mark = Some((card_rect, after));
-                            }
-                        }
-                        if ui.ctx().input(|i| i.pointer.any_released()) {
-                            if let Some(dragged) =
-                                egui::DragAndDrop::take_payload::<usize>(ui.ctx())
-                            {
-                                let after = zone_at(p) == DropZone::After;
-                                let moving = self.move_block(display_visible, *dragged);
-                                if Self::reordered_visible(visible, &moving, Some(idx), after)
-                                    .is_some()
-                                {
-                                    signals.drop_request = Some((*dragged, Some(idx), after));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if resp.clicked() {
-                signals.pick = Some(idx);
-                signals.pick_extend = mods.shift;
-                signals.pick_toggle = mods.command || mods.ctrl;
-            }
-            resp.context_menu(|ui| {
-                if !in_trash {
-                    let is_material = self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
-                    if ui
-                        .button(if is_material {
-                            "Mark as sheet"
-                        } else {
-                            "Mark as material"
-                        })
-                        .clicked()
-                    {
-                        signals.action = Some(CardAction::ToggleMaterial(idx));
-                        ui.close();
-                    }
-                    let is_favorite = self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
-                    if ui
-                        .button(if is_favorite {
-                            "Remove from favorites"
-                        } else {
-                            "Add to favorites"
-                        })
-                        .clicked()
-                    {
-                        signals.action = Some(CardAction::ToggleFavorite(idx));
-                        ui.close();
-                    }
-                    if ui.button("Move to Trash").clicked() {
-                        signals.action = Some(CardAction::Delete(idx));
-                        ui.close();
-                    }
-                } else {
-                    if ui.button("Restore").clicked() {
-                        signals.action = Some(CardAction::Restore(idx));
-                        ui.close();
-                    }
-                    if ui.button("Delete forever").clicked() {
-                        signals.action = Some(CardAction::DeleteForever(idx));
-                        ui.close();
-                    }
-                }
-            });
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                signals.hovered = Some(SheetHover::Card(idx));
-            }
+            self.show_sheet_card(
+                ui,
+                idx,
+                &list,
+                grouped_material,
+                &mut material_header,
+                signals,
+            );
         }
         if let Some((rect, after)) = signals.mark {
             let y = if after { rect.bottom() } else { rect.top() };
@@ -2063,6 +1852,269 @@ impl WritingApp {
                 egui::Stroke::new(2.0_f32, self.theme.accent()),
             );
         }
+    }
+
+    fn show_sheet_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        list: &SheetCardList,
+        grouped_material: bool,
+        material_header: &mut bool,
+        signals: &mut SheetListSignals,
+    ) {
+        let card = self.sheet_title_preview(idx);
+        let display_title = card.0.clone();
+        let preview = card.1.clone();
+        let selected = self.is_selected(idx);
+        let width = ui.available_width();
+        let (words, _) = self.sheet_metrics(idx);
+        let material = self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
+        let favorite = self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
+        if grouped_material && material && !*material_header {
+            *material_header = true;
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("MATERIAL")
+                    .size(9.2)
+                    .strong()
+                    .color(self.theme.text_faint()),
+            );
+            ui.add_space(2.0);
+        }
+        let reading = Self::reading_minutes(words);
+        let age = self
+            .sheets
+            .get(idx)
+            .map(|s| {
+                let at = s
+                    .modified
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                Self::snapshot_age(Self::now_secs(), at)
+            })
+            .unwrap_or_default();
+        let bg = if selected {
+            // Opaque: a translucent tint paints over whatever
+            // is behind it, and a second coat (selection, hover)
+            // doubles it into a fill the text cannot sit on.
+            flatten_over(self.theme.accent_soft(), self.theme.bg_sheets())
+        } else if self.sheets_hover == Some(SheetHover::Card(idx)) {
+            self.theme.card_hover()
+        } else {
+            self.theme.bg_sheets()
+        };
+        let render_card = |ui: &mut egui::Ui| {
+            egui::Frame::new()
+                .fill(bg)
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin {
+                    left: 12,
+                    right: 12,
+                    top: 7,
+                    bottom: 7,
+                })
+                .outer_margin(egui::Margin {
+                    left: 8,
+                    right: 8,
+                    top: 1,
+                    bottom: 1,
+                })
+                .show(ui, |ui| {
+                    // 12+12 inner and 8+8 outer come out of
+                    // the row width; subtract all of it.
+                    const CARD_CHROME: f32 = 40.0;
+                    ui.set_min_width(width - CARD_CHROME);
+                    ui.set_max_width(width - CARD_CHROME);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(display_title.clone())
+                                    .strong()
+                                    .size(12.5)
+                                    .color(self.theme.text_bright()),
+                            );
+                            let mut meta = format!("{words} words · {reading} min");
+                            if favorite {
+                                meta = format!("{} {meta}", icon::STAR);
+                            }
+                            if material {
+                                meta.push_str(" · Material");
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(RichText::new(meta).size(9.5).color(if material {
+                                        self.theme.accent()
+                                    } else {
+                                        self.theme.text_dim()
+                                    }));
+                                },
+                            );
+                        });
+                        // One line, cut at the pane edge: the
+                        // preview is how a sheet is recognised.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(preview.clone())
+                                    .size(10.5)
+                                    .color(self.theme.text_faint()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                })
+                .response
+        };
+        // One click-and-drag interaction for the whole card,
+        // so egui applies its press-then-decide grace:
+        // plain clicks select, real drags reorder.
+        let card_resp = render_card(ui).on_hover_text(format!("Edited {age}"));
+        let card_rect = card_resp.rect;
+        if selected {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    card_rect.left_top() + egui::vec2(2.0, 10.0),
+                    egui::vec2(3.0, (card_rect.height() - 20.0).max(8.0)),
+                ),
+                1.5,
+                self.theme.accent(),
+            );
+        }
+        let resp = if list.dnd_enabled {
+            ui.interact(
+                card_rect,
+                egui::Id::unique(("sheet-drag", idx)),
+                egui::Sense::click_and_drag(),
+            )
+        } else {
+            card_resp.interact(egui::Sense::click())
+        };
+        // Grace means is_being_dragged is only true after
+        // real movement, so the ghost never flashes on a
+        // plain click.
+        if list.dnd_enabled
+            && ui
+                .ctx()
+                .is_being_dragged(egui::Id::unique(("sheet-drag", idx)))
+        {
+            egui::DragAndDrop::set_payload(ui.ctx(), idx);
+            Self::drag_ghost(ui, egui::Id::unique(("sheet-drag", idx)), |ui| {
+                render_card(ui);
+            });
+        }
+        self.handle_sheet_card_drop(ui, idx, card_rect, list, signals);
+        if resp.clicked() {
+            signals.pick = Some(idx);
+            signals.pick_extend = list.mods.shift;
+            signals.pick_toggle = list.mods.command || list.mods.ctrl;
+        }
+        self.show_sheet_card_menu(&resp, idx, list.in_trash, signals);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            signals.hovered = Some(SheetHover::Card(idx));
+        }
+    }
+
+    fn handle_sheet_card_drop(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        card_rect: egui::Rect,
+        list: &SheetCardList,
+        signals: &mut SheetListSignals,
+    ) {
+        // The card halves are the drop zones: top half
+        // inserts before, bottom half after. Highlight
+        // always marks exactly where the drop lands.
+        //
+        // Geometry-gated, not `dnd_hover_payload`-gated:
+        // the tooltip drag ghost covers the pointer, so
+        // egui hit-testing clears `contains_pointer`
+        // for the cards below it and those helpers never
+        // fire mid-drag. The pointer position plus this
+        // card's own rect is the same test without the
+        // occlusion problem.
+        if list.dnd_enabled {
+            let zone_at =
+                |p: egui::Pos2| Self::drop_zone(card_rect.top(), card_rect.height(), p.y, false);
+            if let Some(p) = ui.ctx().pointer_interact_pos() {
+                if card_rect.contains(p) {
+                    if let Some(dragged) = egui::DragAndDrop::payload::<usize>(ui.ctx()) {
+                        let after = zone_at(p) == DropZone::After;
+                        let moving = self.move_block(list.display_visible, *dragged);
+                        if Self::reordered_visible(list.visible, &moving, Some(idx), after)
+                            .is_some()
+                        {
+                            signals.mark = Some((card_rect, after));
+                        }
+                    }
+                    if ui.ctx().input(|i| i.pointer.any_released()) {
+                        if let Some(dragged) = egui::DragAndDrop::take_payload::<usize>(ui.ctx()) {
+                            let after = zone_at(p) == DropZone::After;
+                            let moving = self.move_block(list.display_visible, *dragged);
+                            if Self::reordered_visible(list.visible, &moving, Some(idx), after)
+                                .is_some()
+                            {
+                                signals.drop_request = Some((*dragged, Some(idx), after));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn show_sheet_card_menu(
+        &mut self,
+        resp: &egui::Response,
+        idx: usize,
+        in_trash: bool,
+        signals: &mut SheetListSignals,
+    ) {
+        resp.context_menu(|ui| {
+            if !in_trash {
+                let is_material = self.sheets.get(idx).map(|s| s.material).unwrap_or(false);
+                if ui
+                    .button(if is_material {
+                        "Mark as sheet"
+                    } else {
+                        "Mark as material"
+                    })
+                    .clicked()
+                {
+                    signals.action = Some(CardAction::ToggleMaterial(idx));
+                    ui.close();
+                }
+                let is_favorite = self.sheets.get(idx).map(|s| s.favorite).unwrap_or(false);
+                if ui
+                    .button(if is_favorite {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    })
+                    .clicked()
+                {
+                    signals.action = Some(CardAction::ToggleFavorite(idx));
+                    ui.close();
+                }
+                if ui.button("Move to Trash").clicked() {
+                    signals.action = Some(CardAction::Delete(idx));
+                    ui.close();
+                }
+            } else {
+                if ui.button("Restore").clicked() {
+                    signals.action = Some(CardAction::Restore(idx));
+                    ui.close();
+                }
+                if ui.button("Delete forever").clicked() {
+                    signals.action = Some(CardAction::DeleteForever(idx));
+                    ui.close();
+                }
+            }
+        });
     }
 
     fn apply_sheet_picks(&mut self, pick: Option<usize>, extend: bool, toggle: bool) {
