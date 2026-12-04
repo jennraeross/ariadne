@@ -11,17 +11,17 @@ pin is the only option. Update every craft-libs dependency together, then
 ## Rule: headless crates only
 
 craft-libs builds its UI on a **fork of egui 0.37** (`git = storytold/egui`,
-pinned by rev). Ariadne is on egui/eframe 0.31 from crates.io. egui types do
-not cross versions, so `craft-ui`, `craft-theme`, `craft-text/ui`,
-`craft-pages`, `craft-menu`, `craft-dialogs/ui` and `craft-quit/ui` are out
-until Ariadne moves to that fork — a whole-app migration, not a dependency.
-Everything below is egui-free.
+pinned by rev). Ariadne pins the same fork and rev in `app/Cargo.toml`, so
+egui types are compatible. `craft-ui`, `craft-theme`, `craft-text/ui`,
+`craft-pages`, `craft-menu`, `craft-dialogs/ui` and `craft-quit/ui` are still
+not adopted: replacing Ariadne's own widgets would be a whole-app migration,
+not a dependency bump. Everything below is egui-free.
 
 ## Ranked list
 
 | # | Improvement | Crates | Status |
 |---|---|---|---|
-| 1 | **Manuscript import** — drop a `.docx`, `.doc`, `.odt`, `.rtf`, `.html`, `.epub` and get a sheet | `craft-docx`, `craft-doc-binary`, `craft-odf[text]`, `craft-rtf[doc]`, `craft-html[flow]`, `craft-epub`, `craft-markdown`, `craft-flow`, `craft-wordmodel` | **in progress** |
+| 1 | **Manuscript import** — drop a `.docx`, `.doc`, `.odt`, `.rtf`, `.html`, `.epub` and get a sheet | `craft-docx`, `craft-doc-binary`, `craft-odf[text]`, `craft-rtf[doc]`, `craft-html[flow]`, `craft-epub`, `craft-markdown`, `craft-flow`, `craft-wordmodel` | done (2026-12-02) |
 | 2 | **DOCX export that Word understands** — real Heading styles, numbered lists, clickable links, OMML equations, document properties | `craft-docx`, `craft-flow`, `craft-wordmodel`, `craft-math` | done (2026-12-02) |
 | 3 | **EPUB 3 export** — nav document, metadata, cover, per-chapter XHTML | `craft-epub` | done (2026-12-02) |
 | 4 | **Proofing beyond US English** — dialect choice first, then Hunspell languages and hyphenation | `craft-proof` (Harper dialect is app-side) | done (2026-12-02) |
@@ -41,8 +41,7 @@ temp + fsync + rename; only directory fsync differs).
 
 **Users see:** a `.docx` (or `.doc`, `.odt`, `.rtf`, `.html`, `.epub`) dropped
 on the window, or picked from `Import manuscript…`, becomes a sheet in the
-current group instead of "Skipped". Today only Markdown/plain text and project
-archives are accepted.
+current group. Markdown, plain text and project archives take their own paths.
 
 **Shape:** each reader returns a `craft_wordmodel::Document`;
 `craft_markdown::export` turns that into the Markdown a sheet holds. No layout

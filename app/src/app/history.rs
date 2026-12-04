@@ -44,51 +44,37 @@ impl WritingApp {
     }
 
     /// Load previously saved snapshots, silently ignoring anything unreadable.
-    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
     pub(crate) fn load_history(&mut self) {
-        // Browser build: snapshots persist in their own localStorage slot.
+        // Browser build: snapshots persist in their own localStorage slot;
+        // native: a sidecar next to the library.
         #[cfg(target_arch = "wasm32")]
-        {
-            let Some(text) = crate::web::load_text(crate::web::HISTORY_KEY) else {
-                return;
-            };
-            let Ok(raw): Result<std::collections::HashMap<String, Vec<Snapshot>>, _> =
-                serde_json::from_str(&text)
-            else {
-                return;
-            };
-            let mut history = std::collections::HashMap::new();
-            for (k, mut snaps) in raw {
-                let Ok(idx) = k.parse::<usize>() else {
-                    continue;
-                };
-                snaps.truncate(Self::MAX_SNAPSHOTS);
-                if !snaps.is_empty() {
-                    history.insert(idx, snaps);
-                }
-            }
-            self.history = history;
-            return;
-        }
-        let Some(path) = Self::history_path() else {
+        let Some(text) = crate::web::load_text(crate::web::HISTORY_KEY) else {
             return;
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
+        #[cfg(not(target_arch = "wasm32"))]
+        let Some(text) = Self::history_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
             return;
         };
-        let Ok(raw): Result<std::collections::HashMap<String, Vec<Snapshot>>, _> =
-            serde_json::from_str(&text)
+        let Ok(raw) =
+            serde_json::from_str::<std::collections::HashMap<String, Vec<Snapshot>>>(&text)
         else {
             return;
         };
         let mut history = std::collections::HashMap::new();
-        for (k, mut snaps) in raw {
-            let Ok(idx) = k.parse::<usize>() else {
-                continue;
+        for (key, mut snaps) in raw {
+            // Sidecars written before the UUID move keyed snapshots by sheet
+            // index. Resolve those once, against the library as it is now, so
+            // later reorders and merges cannot attach them to other text.
+            let key = match key.parse::<usize>() {
+                Ok(idx) => match self.sheets.get(idx) {
+                    Some(sheet) => sheet.id.clone(),
+                    None => continue,
+                },
+                Err(_) => key,
             };
             snaps.truncate(Self::MAX_SNAPSHOTS);
             if !snaps.is_empty() {
-                history.insert(idx, snaps);
+                history.entry(key).or_insert(snaps);
             }
         }
         self.history = history;
@@ -96,36 +82,30 @@ impl WritingApp {
 
     /// Persist snapshots; failures are swallowed like the library save.
     /// Browser build: a localStorage slot instead of the sidecar file.
-    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
     pub(crate) fn save_history(&self) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let raw: std::collections::HashMap<String, &Vec<Snapshot>> = self
-                .history
-                .iter()
-                .filter(|(_, v)| !v.is_empty())
-                .map(|(k, v)| (k.to_string(), v))
-                .collect();
-            if let Ok(text) = serde_json::to_string(&raw) {
-                crate::web::store_text(crate::web::HISTORY_KEY, &text);
-            }
-            return;
-        }
-        let Some(path) = Self::history_path() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            if std::fs::create_dir_all(parent).is_err() {
-                return;
-            }
-        }
-        let raw: std::collections::HashMap<String, &Vec<Snapshot>> = self
+        let raw: std::collections::HashMap<&str, &Vec<Snapshot>> = self
             .history
             .iter()
             .filter(|(_, v)| !v.is_empty())
-            .map(|(k, v)| (k.to_string(), v))
+            .map(|(k, v)| (k.as_str(), v))
             .collect();
-        if let Ok(text) = serde_json::to_string(&raw) {
+        let Ok(text) = serde_json::to_string(&raw) else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::store_text(crate::web::HISTORY_KEY, &text);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = Self::history_path() else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return;
+                }
+            }
             let _ = std::fs::write(path, text);
         }
     }
@@ -133,11 +113,15 @@ impl WritingApp {
     /// Record the current content of a sheet unless it matches the newest
     /// snapshot. Keeps the list bounded; returns whether anything changed.
     pub(crate) fn snapshot_sheet(&mut self, idx: usize) -> bool {
-        let Some(content) = self.sheets.get(idx).map(|s| s.content.clone()) else {
+        let Some((id, content)) = self
+            .sheets
+            .get(idx)
+            .map(|s| (s.id.clone(), s.content.clone()))
+        else {
             return false;
         };
         let now = Self::now_secs();
-        let list = self.history.entry(idx).or_default();
+        let list = self.history.entry(id).or_default();
         if list.last().is_some_and(|s| s.content == content) {
             return false;
         }
@@ -156,7 +140,10 @@ impl WritingApp {
     /// Restore a snapshot's content into its sheet. Records the current
     /// content first so a mistaken restore is itself undoable, then saves.
     pub(crate) fn restore_snapshot(&mut self, idx: usize, snap: usize) -> bool {
-        let content = match self.history.get(&idx).and_then(|l| l.get(snap)) {
+        let Some(id) = self.sheets.get(idx).map(|s| s.id.clone()) else {
+            return false;
+        };
+        let content = match self.history.get(&id).and_then(|l| l.get(snap)) {
             Some(s) => s.content.clone(),
             None => return false,
         };
@@ -173,27 +160,12 @@ impl WritingApp {
         true
     }
 
-    /// Drop a sheet's history and shift higher indices down after a
-    /// permanent deletion. Trash/restore keep indices stable and need this.
-    /// Keys shift in ascending order so no entry overwrites another.
-    pub(crate) fn forget_history_above(&mut self, removed: usize) {
-        if !self.history.keys().any(|&k| k >= removed) {
-            return;
+    /// Drop one sheet's snapshots after a permanent deletion. Keys are
+    /// UUIDs, so no other sheet's history moves.
+    pub(crate) fn forget_history_for_sheet(&mut self, id: &str) {
+        if self.history.remove(id).is_some() {
+            self.save_history();
         }
-        self.history.remove(&removed);
-        let mut keys: Vec<usize> = self
-            .history
-            .keys()
-            .copied()
-            .filter(|&k| k > removed)
-            .collect();
-        keys.sort_unstable();
-        for k in keys {
-            if let Some(list) = self.history.remove(&k) {
-                self.history.insert(k - 1, list);
-            }
-        }
-        self.save_history();
     }
 
     /// Snapshot any export target whose content changed since its newest
@@ -210,18 +182,19 @@ impl WritingApp {
             if sheet.trashed {
                 continue;
             }
-            let stale = match self.history.get(&i).and_then(|l| l.last()) {
+            let id = sheet.id.clone();
+            let content = sheet.content.clone();
+            let stale = match self.history.get(&id).and_then(|l| l.last()) {
                 Some(snap) => {
                     now.saturating_sub(snap.at) >= Self::AUTOSNAPSHOT_SECS
-                        && snap.content != sheet.content
+                        && snap.content != content
                 }
-                None => !sheet.content.is_empty(),
+                None => !content.is_empty(),
             };
             if !stale {
                 continue;
             }
-            let content = sheet.content.clone();
-            let list = self.history.entry(i).or_default();
+            let list = self.history.entry(id).or_default();
             // Recheck after cloning: identical content needs no snapshot.
             if list.last().is_some_and(|s| s.content == content) {
                 continue;
@@ -274,7 +247,7 @@ impl WritingApp {
 
     /// Where the transient "Saved" confirmation for the history tab lives.
     pub(crate) fn snapshot_flash_id(sheet: usize) -> egui::Id {
-        egui::Id::new(("snapshot-flash", sheet))
+        egui::Id::unique(("snapshot-flash", sheet))
     }
 
     /// True for a few seconds after a manual snapshot, so the sidebar can
@@ -294,10 +267,13 @@ impl WritingApp {
     pub(crate) fn show_history_sidebar(&mut self, ui: &mut egui::Ui, sel: usize) {
         let theme = self.theme;
         let now = Self::now_secs();
+        let Some(history_key) = self.sheets.get(sel).map(|s| s.id.clone()) else {
+            return;
+        };
         let mut restore: Option<(usize, usize)> = None;
         let mut snapshot_now = false;
         let mut clear = false;
-        let list = self.history.get(&sel).cloned().unwrap_or_default();
+        let list = self.history.get(&history_key).cloned().unwrap_or_default();
         let count = list.len();
         let current_content = self.sheets.get(sel).map(|s| s.content.clone());
         let newest = list.last().map(|s| Self::snapshot_age(now, s.at));
@@ -569,7 +545,7 @@ impl WritingApp {
             };
         }
         if clear {
-            self.history.remove(&sel);
+            self.history.remove(&history_key);
             self.save_history();
             self.status = "Cleared history for this sheet".to_string();
         }
@@ -587,11 +563,15 @@ impl WritingApp {
     /// refreshed and marked manual instead of piling up a duplicate; a real
     /// change adds a new version. Returns true when a new entry was added.
     pub(crate) fn snapshot_sheet_now(&mut self, idx: usize) -> bool {
-        let Some(content) = self.sheets.get(idx).map(|s| s.content.clone()) else {
+        let Some((id, content)) = self
+            .sheets
+            .get(idx)
+            .map(|s| (s.id.clone(), s.content.clone()))
+        else {
             return false;
         };
         let now = Self::now_secs();
-        let list = self.history.entry(idx).or_default();
+        let list = self.history.entry(id).or_default();
         if let Some(last) = list.last_mut() {
             if last.content == content {
                 last.at = now;

@@ -3,6 +3,13 @@
 
 use crate::{AppTheme, PaletteCommand, PaneFocus, SettingsTab, WritingApp};
 
+/// One palette row: title, optional shortcut, and the action it runs.
+type PaletteEntry = (
+    &'static str,
+    Option<(egui::Modifiers, egui::Key)>,
+    PaletteCommand,
+);
+
 impl WritingApp {
     /// Close the search popup and clear the filter.
     pub(crate) fn close_search(&mut self) {
@@ -25,11 +32,7 @@ impl WritingApp {
 
     /// (Title, optional shortcut, action) for every palette command.
     /// Shortcuts mirror the headerbar buttons.
-    pub(crate) fn palette_commands() -> Vec<(
-        &'static str,
-        Option<(egui::Modifiers, egui::Key)>,
-        PaletteCommand,
-    )> {
+    pub(crate) fn palette_commands() -> Vec<PaletteEntry> {
         use egui::Modifiers as M;
         #[allow(unused_mut)]
         let mut cmds = vec![

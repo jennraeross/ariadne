@@ -326,10 +326,12 @@ impl WritingApp {
         scale: f32,
         fmt: ExportFormat,
     ) {
-        let mut cache = PreviewCache::default();
-        cache.text = self.preview_cache.text.clone();
-        cache.text_key = self.preview_cache.text_key;
-        cache.summary = self.preview_cache.summary.clone();
+        let mut cache = PreviewCache {
+            text: self.preview_cache.text.clone(),
+            text_key: self.preview_cache.text_key,
+            summary: self.preview_cache.summary.clone(),
+            ..PreviewCache::default()
+        };
         for item in items {
             match item {
                 PreviewItem::Text {

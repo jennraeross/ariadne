@@ -104,7 +104,7 @@ impl WritingApp {
     pub(crate) fn craft_para(
         text: &str,
         style: &str,
-        theme: &ExportTheme,
+        _theme: &ExportTheme,
         link_color: Option<(u8, u8, u8)>,
         page_break_before: bool,
     ) -> craft_wordmodel::Paragraph {
@@ -266,8 +266,10 @@ impl WritingApp {
             },
             &CharProps::default(),
         );
-        let mut glyph_props = CharProps::default();
-        glyph_props.font = Some("Segoe UI Symbol".to_string());
+        let glyph_props = CharProps {
+            font: Some("Segoe UI Symbol".to_string()),
+            ..CharProps::default()
+        };
         let glyph = if done { '\u{2612}' } else { '\u{2610}' }.to_string();
         para.push_text(&glyph, &glyph_props);
         para.push_object(InlineObject::ControlEnd, &CharProps::default());

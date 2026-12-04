@@ -156,7 +156,7 @@ impl WritingApp {
         for (i, name) in fonts.iter().enumerate().skip(2) {
             out.push_str(&format!("{{\\f{i} {name};}}"));
         }
-        out.push_str("}");
+        out.push('}');
         if !palette.is_empty() {
             out.push_str("{\\colortbl;");
             for (r, g, b) in &palette {

@@ -91,6 +91,9 @@ jobs:
           mkdir -p _site/app
           cp docs/index.html docs/privacy.html docs/terms.html docs/style.css docs/.nojekyll _site/
           cp -r docs/assets _site/assets
+          # Screenshots live once, under app/assets, and are shared by the
+          # README and the marketing page.
+          cp app/assets/screenshots/*.png _site/assets/
           cp -r app/dist-web/. _site/app/
           echo "--- _site ---"
           find _site -maxdepth 2 | sort

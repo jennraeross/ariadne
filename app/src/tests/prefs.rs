@@ -803,7 +803,7 @@ fn daily_goal_deadline_and_history_persist_and_calculate() {
     // days depending on the time of day.
     assert!((9..=11).contains(&days), "unexpected days left: {days}");
     let required = app.required_daily_words().expect("required output");
-    assert!(required >= 80 && required <= 120, "required: {required}");
+    assert!((80..=120).contains(&required), "required: {required}");
     assert!(app.total_library_words() >= 2);
 
     app.save_library();

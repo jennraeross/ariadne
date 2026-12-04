@@ -690,6 +690,7 @@ impl WritingApp {
     }
 
     /// One slide as a read-only thumbnail with its border.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn presenter_thumb(
         &mut self,
         ctx: &egui::Context,
@@ -1105,137 +1106,6 @@ impl WritingApp {
             });
     }
 
-    /// Presenter console body: transport bar, current title, teleprompter
-    /// notes, next-slide peek, and Prev/Next buttons. `notes_h` is the fixed
-    /// teleprompter height, sized by the caller to fill the window.
-    pub(crate) fn presenter_main(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        slides: &[Slide],
-        notes_h: f32,
-    ) {
-        let total = slides.len();
-        let index = self.present_index;
-        let theme = self.theme;
-        // Transport bar.
-        ui.horizontal(|ui| {
-            if ui
-                .button(format!("{}  End", icon::X))
-                .on_hover_text("End presentation (Esc)")
-                .clicked()
-            {
-                self.close_present();
-                return;
-            }
-            ui.label(
-                RichText::new(format!("{} / {total}", index + 1))
-                    .strong()
-                    .color(theme.text_bright()),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "{} {}",
-                    icon::CLOCK_COUNTER_CLOCKWISE,
-                    self.present_elapsed(ctx.input(|i| i.time))
-                ))
-                .color(theme.text_dim()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut visible = self.present_notes_visible;
-                if ui
-                    .checkbox(&mut visible, "Notes")
-                    .on_hover_text("Show speaker notes here (never on the audience screen)")
-                    .changed()
-                {
-                    self.present_notes_visible = visible;
-                }
-            });
-        });
-        ui.separator();
-        ui.add_space(4.0);
-        // Current slide title.
-        let title = slides[index].title.clone();
-        if title.is_empty() {
-            ui.label(
-                RichText::new("(untitled slide)")
-                    .size(26.0)
-                    .italics()
-                    .color(theme.text_dim()),
-            );
-        } else {
-            ui.label(
-                RichText::new(title)
-                    .size(30.0)
-                    .strong()
-                    .color(theme.text_bright()),
-            );
-        }
-        ui.add_space(6.0);
-        // Speaker notes teleprompter. Fixed height, sized by the caller to
-        // fill the window (never shrink-to-fit: shrink measurement can
-        // disagree with wrapped drawing and let the rows below overlap
-        // long notes). Long notes scroll instead.
-        if self.present_notes_visible {
-            let notes = slides[index].notes_text();
-            ScrollArea::vertical()
-                .id_salt("present-notes")
-                .min_scrolled_height(notes_h)
-                .max_height(notes_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(if notes.is_empty() {
-                            "No notes for this slide.".to_string()
-                        } else {
-                            notes
-                        })
-                        .size(17.0)
-                        .color(theme.text_main()),
-                    );
-                });
-            ui.add_space(4.0);
-        }
-        // Next slide peek.
-        if index + 1 < total {
-            let next_title = slides[index + 1].title.clone();
-            ui.label(
-                RichText::new(format!(
-                    "Next: {}",
-                    if next_title.is_empty() {
-                        "(untitled slide)".to_string()
-                    } else {
-                        next_title
-                    }
-                ))
-                .size(15.0)
-                .color(theme.text_dim()),
-            );
-            ui.add_space(4.0);
-        }
-        // Transport buttons.
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    index > 0,
-                    egui::Button::new(format!("{} Prev", icon::ARROW_LEFT)),
-                )
-                .clicked()
-            {
-                self.present_step(-1, total);
-            }
-            if ui
-                .add_enabled(
-                    index + 1 < total,
-                    egui::Button::new(format!("Next {}", icon::ARROW_RIGHT)),
-                )
-                .clicked()
-            {
-                self.present_step(1, total);
-            }
-        });
-    }
-
     /// Filmstrip of slide miniatures for jumping anywhere in the deck:
     /// a right-hand column when `vertical`, a horizontal row otherwise.
     /// Large decks render lightweight cards (title + summary) instead of
@@ -1299,6 +1169,7 @@ impl WritingApp {
     /// filmstrip row, and a child Ui inherits the row's horizontal layout
     /// unless told otherwise — which would lay the slide out as one
     /// unwrapped line and stretch the card absurdly wide.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn show_slide_mini(
         &mut self,
         ctx: &egui::Context,
@@ -1375,7 +1246,7 @@ impl WritingApp {
             });
         let resp = ui.interact(
             frame.response.rect,
-            egui::Id::new(("present-mini", number)),
+            egui::Id::unique(("present-mini", number)),
             egui::Sense::click(),
         );
         if selected {
@@ -1397,6 +1268,7 @@ impl WritingApp {
 
     /// The miniature slide card itself: number label plus fixed-ratio
     /// clipped slide. Must run inside a vertical layout (see above).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn show_slide_card(
         &mut self,
         ctx: &egui::Context,
@@ -1453,7 +1325,7 @@ impl WritingApp {
             });
         let resp = ui.interact(
             frame.response.rect,
-            egui::Id::new(("present-mini", number)),
+            egui::Id::unique(("present-mini", number)),
             egui::Sense::click(),
         );
         if selected {

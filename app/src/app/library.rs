@@ -497,18 +497,17 @@ impl WritingApp {
         }
         let margin = 48.0;
         let speed = 14.0;
-        let mut dy = 0.0;
-        if p.y >= view.top() - margin && p.y < view.top() + margin {
+        let dy = if p.y >= view.top() - margin && p.y < view.top() + margin {
             let t = 1.0 - ((p.y - view.top()) / margin).clamp(0.0, 1.0);
-            dy = -speed * t;
+            -speed * t
         } else if p.y <= view.bottom() + margin && p.y > view.bottom() - margin {
             let t = 1.0 - ((view.bottom() - p.y) / margin).clamp(0.0, 1.0);
-            dy = speed * t;
+            speed * t
         } else {
             return;
-        }
+        };
         let max = (output.content_size.y - view.height()).max(0.0);
-        let current = output.state.offset().y;
+        let current = output.state.clamped_offset().y;
         let next = (current + dy).clamp(0.0, max);
         if (next - current).abs() > f32::EPSILON {
             // `State::offset()` is a copy and there is no setter, so the
@@ -1101,6 +1100,7 @@ impl WritingApp {
         let title = Self::inferred_title(&self.sheets[idx].content);
         let group = self.sheets[idx].group;
         let removed = self.sheets.remove(idx);
+        self.forget_history_for_sheet(&removed.id);
         // Sync must not resurrect it on another device.
         if !self.tombstones.iter().any(|t| t.id == removed.id) {
             self.tombstones.push(Tombstone {
@@ -1110,7 +1110,6 @@ impl WritingApp {
         }
         self.status = format!("Deleted {title} forever");
         self.remap_after_remove(idx, group);
-        self.forget_history_above(idx);
         self.ensure_visible_selection();
         self.reset_word_baseline();
         self.save_library();
@@ -1144,17 +1143,18 @@ impl WritingApp {
                 })
                 .collect()
         };
+        let trashed_ids: Vec<String> = self
+            .sheets
+            .iter()
+            .filter(|s| s.trashed)
+            .map(|s| s.id.clone())
+            .collect();
         self.sheets.retain(|s| !s.trashed);
         let remap = |i: usize| map.get(i).copied().flatten();
         if n > 0 {
-            // History follows the same remap; trashed sheets lose theirs.
-            let mut history = std::collections::HashMap::new();
-            for (k, v) in self.history.drain() {
-                if let Some(nk) = remap(k) {
-                    history.insert(nk, v);
-                }
+            for id in &trashed_ids {
+                self.history.remove(id);
             }
-            self.history = history;
             self.save_history();
         }
         self.selected_sheets = self
@@ -1222,7 +1222,7 @@ impl WritingApp {
             }
         };
         let mut state: Option<bool> = None; // Some(true) = confirmed
-        let resp = egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
+        let resp = egui::Modal::new(egui::Id::unique("confirm-delete")).show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.label(RichText::new(heading).strong().size(15.0));
             ui.add_space(6.0);

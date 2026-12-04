@@ -326,7 +326,7 @@ impl WritingApp {
         // Daily goal: separate from the selection target above.
         let daily_today = self.today_daily_words();
         let daily_goal = self.daily_goal;
-        let daily_draft_id = egui::Id::new("dashboard-daily-goal-draft");
+        let daily_draft_id = egui::Id::unique("dashboard-daily-goal-draft");
         let mut daily_draft = ui.data(|d| {
             d.get_temp::<String>(daily_draft_id).unwrap_or_else(|| {
                 if daily_goal == 0 {
@@ -435,8 +435,8 @@ impl WritingApp {
                 );
             }
         });
-        let date_draft_id = egui::Id::new("dashboard-deadline-date-draft");
-        let target_draft_id = egui::Id::new("dashboard-deadline-target-draft");
+        let date_draft_id = egui::Id::unique("dashboard-deadline-date-draft");
+        let target_draft_id = egui::Id::unique("dashboard-deadline-target-draft");
         let mut date_draft = ui.data(|d| {
             d.get_temp::<String>(date_draft_id)
                 .unwrap_or_else(|| self.deadline.map(format_created_date).unwrap_or_default())
@@ -663,8 +663,8 @@ impl WritingApp {
                     .size(9.5)
                     .color(theme.text_faint()),
             );
-            let edit_id = egui::Id::new(("created-edit-open", sel));
-            let draft_id = egui::Id::new(("created-edit-draft", sel));
+            let edit_id = egui::Id::unique(("created-edit-open", sel));
+            let draft_id = egui::Id::unique(("created-edit-draft", sel));
             let mut editing = ui.data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
             if ui
                 .add(
@@ -714,7 +714,7 @@ impl WritingApp {
         ui.add_space(12.0);
 
         Self::dashboard_section(ui, theme, "KEYWORDS");
-        let draft_id = egui::Id::new(("dashboard-keyword-draft", sel));
+        let draft_id = egui::Id::unique(("dashboard-keyword-draft", sel));
         let mut draft = ui.data_mut(|d| d.get_temp::<String>(draft_id).unwrap_or_default());
         let mut add_keyword: Option<String> = None;
         let mut remove_keyword: Option<String> = None;
@@ -1018,7 +1018,12 @@ impl WritingApp {
         ui.add_space(12.0);
 
         Self::dashboard_section(ui, theme, "HISTORY");
-        let count = self.history.get(&sel).map(|l| l.len()).unwrap_or(0);
+        let count = self
+            .sheets
+            .get(sel)
+            .and_then(|s| self.history.get(&s.id))
+            .map(|l| l.len())
+            .unwrap_or(0);
         Self::dashboard_card(ui, theme, |ui| {
             let flashed = Self::snapshot_flashed(ui, sel);
             if flashed {

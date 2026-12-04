@@ -145,9 +145,9 @@ impl WritingApp {
                 let rest = &s[i..];
                 let mut url_len = 0;
                 for prefix in ["https://", "http://", "www."] {
-                    if rest.starts_with(prefix) {
+                    if let Some(tail) = rest.strip_prefix(prefix) {
                         let mut len = prefix.len();
-                        for c in rest[prefix.len()..].chars() {
+                        for c in tail.chars() {
                             if c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '<' | '>')
                             {
                                 break;
@@ -245,12 +245,10 @@ impl WritingApp {
                             }
                         }
                     }
-                } else if bytes[i] == b'_' {
-                    if !s[i..].starts_with("__") {
-                        if let Some(end) = s[i + 1..].find('_') {
-                            if !s[i + 1..].starts_with('_') {
-                                italic_match = Some((1, end));
-                            }
+                } else if bytes[i] == b'_' && !s[i..].starts_with("__") {
+                    if let Some(end) = s[i + 1..].find('_') {
+                        if !s[i + 1..].starts_with('_') {
+                            italic_match = Some((1, end));
                         }
                     }
                 }
@@ -316,8 +314,7 @@ impl WritingApp {
             }
             // Display math (`$$ ... $$`): tint as math but keep every source
             // character so caret and squiggle offsets stay aligned.
-            if trimmed_start.starts_with("$$") {
-                let rest = &trimmed_start[2..];
+            if let Some(rest) = trimmed_start.strip_prefix("$$") {
                 let single_line = rest.contains("$$");
                 if !indent.is_empty() {
                     job.append(indent, 0.0, base.clone());

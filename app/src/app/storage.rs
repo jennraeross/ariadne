@@ -249,7 +249,7 @@ impl WritingApp {
         let _ = std::fs::create_dir_all(new_dir);
         let _ = std::fs::create_dir_all(new_dir.join("ariadne-styles"));
         let _ = std::fs::create_dir_all(new_dir.join("ariadne-assets"));
-        let _ = std::fs::copy(old_dir.join("library.json"), &new_path);
+        let _ = std::fs::copy(old_dir.join("library.json"), new_path);
         Self::copy_dir_contents(
             &old_dir.join("ulysses-styles"),
             &new_dir.join("ariadne-styles"),
@@ -475,6 +475,7 @@ impl WritingApp {
         let mut written: Vec<PathBuf> = Vec::new();
         let mut used_in: std::collections::HashMap<PathBuf, std::collections::HashSet<String>> =
             std::collections::HashMap::new();
+        let mut failure: Option<String> = None;
         for s in self
             .sheets
             .iter()
@@ -520,18 +521,28 @@ impl WritingApp {
                 let same = std::fs::read_to_string(&path)
                     .map(|old| old == text)
                     .unwrap_or(false);
-                if !same {
-                    let _ = Self::atomic_write(&path, text.as_bytes());
+                let written_ok = same || Self::atomic_write(&path, text.as_bytes());
+                if written_ok {
+                    let meta = std::fs::metadata(&path).ok();
+                    self.mirror_files.insert(
+                        path.clone(),
+                        MirrorFileState {
+                            mtime: meta.as_ref().and_then(|m| m.modified().ok()),
+                            len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                            hash,
+                        },
+                    );
+                } else {
+                    // Never cache a failed write: the stale file's metadata
+                    // would match the new hash and mask the failure forever.
+                    self.mirror_files.remove(&path);
+                    failure.get_or_insert_with(|| {
+                        format!(
+                            "Could not update {} (disk full, read-only, or permission denied)",
+                            path.display()
+                        )
+                    });
                 }
-                let meta = std::fs::metadata(&path).ok();
-                self.mirror_files.insert(
-                    path.clone(),
-                    MirrorFileState {
-                        mtime: meta.as_ref().and_then(|m| m.modified().ok()),
-                        len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                        hash,
-                    },
-                );
             }
             written.push(path);
         }
@@ -540,7 +551,26 @@ impl WritingApp {
         // Prune stale mirror files (*.md we did not write this pass).
         Self::prune_mirror(store_dir, &written);
         // Sync referenced attachments alongside the mirror.
-        self.sync_section_attachments(store_dir, section);
+        let attachment_failure = self.sync_section_attachments(store_dir, section);
+        self.record_mirror_result(store_dir, failure.or(attachment_failure));
+    }
+
+    /// Remember the last mirror failure for one store, or clear it after a
+    /// clean pass. The local library is already saved, so this is a sync
+    /// warning rather than a save failure.
+    fn record_mirror_result(&mut self, store_dir: &std::path::Path, error: Option<String>) {
+        match error {
+            Some(error) => self.mirror_error = Some((store_dir.to_path_buf(), error)),
+            None => {
+                if self
+                    .mirror_error
+                    .as_ref()
+                    .is_some_and(|(dir, _)| dir == store_dir)
+                {
+                    self.mirror_error = None;
+                }
+            }
+        }
     }
 
     /// Copy images referenced by the section's sheets into the store's
@@ -550,7 +580,8 @@ impl WritingApp {
         &mut self,
         store_dir: &std::path::Path,
         section: Section,
-    ) {
+    ) -> Option<String> {
+        let mut failure: Option<String> = None;
         let dir = store_dir.join("attachments");
         let section_sheets: Vec<&Sheet> = self
             .sheets
@@ -590,33 +621,47 @@ impl WritingApp {
             let same = src_bytes
                 .as_ref()
                 .map(|b| std::fs::read(&dest).map(|old| old == *b).unwrap_or(false));
+            let mut copied = true;
             if same != Some(true) {
                 if let Some(b) = src_bytes {
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = Self::atomic_write(&dest, &b);
+                    copied = Self::atomic_write(&dest, &b);
                 }
             }
-            let src_meta = src.as_ref().and_then(|p| std::fs::metadata(p).ok());
-            let dst_meta = std::fs::metadata(&dest).ok();
-            self.mirror_assets.insert(
-                dest,
-                MirrorAssetState {
-                    src_mtime: src_meta.as_ref().and_then(|m| m.modified().ok()),
-                    src_len: src_meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                    dst_mtime: dst_meta.as_ref().and_then(|m| m.modified().ok()),
-                    dst_len: dst_meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                },
-            );
+            if copied {
+                let src_meta = src.as_ref().and_then(|p| std::fs::metadata(p).ok());
+                let dst_meta = std::fs::metadata(&dest).ok();
+                self.mirror_assets.insert(
+                    dest,
+                    MirrorAssetState {
+                        src_mtime: src_meta.as_ref().and_then(|m| m.modified().ok()),
+                        src_len: src_meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                        dst_mtime: dst_meta.as_ref().and_then(|m| m.modified().ok()),
+                        dst_len: dst_meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    },
+                );
+            } else {
+                // Same rule as the Markdown mirror: no cache entry for a
+                // failed write, or the next pass would skip the retry.
+                self.mirror_assets.remove(&dest);
+                failure.get_or_insert_with(|| {
+                    format!(
+                        "Could not copy {} (disk full, read-only, or permission denied)",
+                        dest.display()
+                    )
+                });
+            }
         }
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_file() && !keep.iter().any(|k| PathBuf::from(k) == p) {
+                if p.is_file() && !keep.iter().any(|k| *k == p) {
                     let _ = std::fs::remove_file(&p);
                     self.mirror_assets.remove(&p);
                 }
             }
         }
+        failure
     }
 
     /// Delete mirror `*.md` files we did not write this pass, then remove

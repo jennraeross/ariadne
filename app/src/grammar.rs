@@ -151,7 +151,7 @@ pub fn dictionary_fingerprint(words: &BTreeSet<String>) -> u64 {
 pub enum Checker {
     English {
         dictionary: Arc<MergedDictionary>,
-        linter: LintGroup,
+        linter: Box<LintGroup>,
     },
     Proof {
         lang: craft_proof::ProofLang,
@@ -171,7 +171,10 @@ impl Checker {
         merged.add_dictionary(Arc::new(custom));
         let dictionary = Arc::new(merged);
         let linter = LintGroup::new_curated(dictionary.clone(), dialect);
-        Self::English { dictionary, linter }
+        Self::English {
+            dictionary,
+            linter: Box::new(linter),
+        }
     }
 
     /// `craft-proof` for a non-English language. The user's custom words go

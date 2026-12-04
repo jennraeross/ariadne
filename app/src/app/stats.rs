@@ -40,7 +40,7 @@ impl WritingApp {
                 break;
             }
         }
-        if let Some(pos) = t.find(|c| c == '.' || c == ')') {
+        if let Some(pos) = t.find(['.', ')']) {
             if pos <= 3
                 && t[..pos].chars().all(|c| c.is_ascii_digit())
                 && t[pos + 1..].starts_with(' ')
@@ -184,7 +184,7 @@ impl WritingApp {
         let digits = n.to_string();
         let mut out = String::with_capacity(digits.len() + digits.len() / 3);
         for (i, ch) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
                 out.push(',');
             }
             out.push(ch);
@@ -195,6 +195,7 @@ impl WritingApp {
     /// A circular goal gauge: track, progress arc, and a centred label
     /// plus optional caption. Sized by `diameter` and painted with the
     /// caller's theme colours.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn progress_ring(
         ui: &mut egui::Ui,
         diameter: f32,

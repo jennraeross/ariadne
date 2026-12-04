@@ -560,7 +560,7 @@ impl WritingApp {
             (screen.height() - 40.0).clamp(380.0, 640.0),
         );
         egui::Window::new("Export")
-        .id(egui::Id::new("export_modal"))
+        .id(egui::Id::unique("export_modal"))
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
@@ -1456,7 +1456,6 @@ impl WritingApp {
                     .filter(label, &[ext]),
                 PendingDialog::SaveExport {
                     bytes: bytes.to_vec(),
-                    fmt,
                     count,
                     noun: noun.to_string(),
                     warnings: warnings.to_vec(),
@@ -1529,7 +1528,7 @@ impl WritingApp {
         let size = Self::human_size(bytes.len());
         match fmt {
             ExportFormat::Pdf => {
-                let mut parts = vec![format!("PDF document"), format!("{size}")];
+                let mut parts = vec!["PDF document".to_string(), size.to_string()];
                 let pages = Self::count_occurrences(bytes, b"/Type /Page ")
                     + Self::count_occurrences(bytes, b"/Type/Page");
                 if pages > 0 {

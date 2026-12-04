@@ -237,7 +237,9 @@ fn export_version() -> u32 {
     1
 }
 
-const COLOR_KEYS: [(&str, fn(&CustomKeys) -> [u8; 3]); 10] = [
+type ColorGetter = fn(&CustomKeys) -> [u8; 3];
+
+const COLOR_KEYS: [(&str, ColorGetter); 10] = [
     ("background", |k: &CustomKeys| k.background),
     ("panel", |k| k.panel),
     ("sidebar", |k| k.sidebar),

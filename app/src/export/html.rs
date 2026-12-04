@@ -67,7 +67,7 @@ impl WritingApp {
         while i < blocks.len() {
             match &blocks[i] {
                 Block::Heading(n, t) => {
-                    let n = (*n).min(3).max(1);
+                    let n = (*n).clamp(1, 3);
                     let plain = Self::spans_plain(&Self::parse_spans(t));
                     out.push_str(&format!(
                         "<a id=\"{}\"></a><h{n}>{}</h{n}>\n",

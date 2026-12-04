@@ -415,7 +415,7 @@ fn focus_mode_fades_text_outside_active_paragraph() {
         let text = "First line.\n\nSecond block here.\n";
         let full = WritingApp::markdown_layouter(
             ui,
-            &text.to_string(),
+            text,
             600.0,
             17.0,
             AppTheme::Dark.resolved(),
@@ -424,7 +424,7 @@ fn focus_mode_fades_text_outside_active_paragraph() {
         );
         let dimmed = WritingApp::markdown_layouter(
             ui,
-            &text.to_string(),
+            text,
             600.0,
             17.0,
             AppTheme::Dark.resolved(),
@@ -669,7 +669,7 @@ fn find_replace_then_undo_restores_content() {
     });
     harness.run();
     harness.run();
-    let restored = harness.state().sheets[sel].content.clone();
+    let _restored = harness.state().sheets[sel].content.clone();
     assert_eq!(
         harness.state().sheets[sel].content.clone(),
         "aa bb aa",

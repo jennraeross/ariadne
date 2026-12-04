@@ -83,7 +83,7 @@ fn indents_and_breaks_reach_all_formats() {
     let rtf = app.export_rtf(&idxs);
     assert!(rtf.contains("\\li1440 \\fi720 "));
     // Unstyled output carries no indent or break words at all.
-    let mut plain = sample_app();
+    let plain = sample_app();
     let rtf = plain.export_rtf(&[0]);
     assert!(!rtf.contains("\\li") && !rtf.contains("\\fi") && !rtf.contains("\\pagebb"));
     assert!(!rtf.contains("\\ri"));
@@ -351,7 +351,7 @@ fn page_geometry_reaches_pdf_docx_rtf() {
     assert!(rtf.contains("\\margt1440 \\margr1440 \\margb1440 \\margl1440 "));
     // And without @page, the RTF has no paper words and the DOCX keeps
     // its historic Letter/1in section properties.
-    let mut plain = sample_app();
+    let plain = sample_app();
     let rtf = plain.export_rtf(&[0]);
     assert!(!rtf.contains("\\paperw"));
     let docx = plain.export_docx_bytes(&[0]);
@@ -1042,7 +1042,6 @@ fn tables_reach_html_docx_rtf_and_preview_text() {
     assert!(markdown.contains("| Name | Qty |"));
 }
 
-#[test]
 /// PNG/JPEG/GIF are kept byte for byte; a format only craft-image-codecs
 /// reads is transcoded to PNG so preview and every exporter handle it.
 /// Smart quotes apply to exports only, and never inside code or a link
@@ -1183,10 +1182,10 @@ fn epub_without_metadata_stays_plain() {
 fn export_worker_app_matches_ui_bytes() {
     let app = sample_app();
     let idxs = vec![0];
-    let mut ui_app = sample_app();
+    let ui_app = sample_app();
     let ui_docx = ui_app.export_docx_bytes(&idxs);
     let ui_epub = ui_app.export_epub_bytes(&idxs);
-    let mut worker = WritingApp::export_worker_app(
+    let worker = WritingApp::export_worker_app(
         app.sheets.clone(),
         app.export_css.clone(),
         app.attached_fonts.clone(),

@@ -459,8 +459,10 @@ fn long_sheet_list_stays_inside_its_panel() {
 fn sheet_drag_reorder_moves_selection_block() {
     let _storage = isolate_storage();
     let mut app = reorder_fixture(4);
+    let s1 = app.sheets[1].id.clone();
+    let s2 = app.sheets[2].id.clone();
     app.history.insert(
-        1,
+        s1.clone(),
         vec![Snapshot {
             content: "# S1\n".to_string(),
             at: 1,
@@ -468,7 +470,7 @@ fn sheet_drag_reorder_moves_selection_block() {
         }],
     );
     app.history.insert(
-        2,
+        s2.clone(),
         vec![Snapshot {
             content: "# S2\n".to_string(),
             at: 2,
@@ -490,8 +492,10 @@ fn sheet_drag_reorder_moves_selection_block() {
     // Selection and history followed their sheets to the new indices.
     assert_eq!(app.selected_sheets, vec![2, 3]);
     assert_eq!(app.selected_sheet, 2);
-    assert_eq!(app.history.get(&2).unwrap()[0].content, "# S1\n");
-    assert_eq!(app.history.get(&3).unwrap()[0].content, "# S2\n");
+    assert_eq!(app.sheets[2].id, s1);
+    assert_eq!(app.sheets[3].id, s2);
+    assert_eq!(app.history.get(&s1).unwrap()[0].content, "# S1\n");
+    assert_eq!(app.history.get(&s2).unwrap()[0].content, "# S2\n");
 }
 
 #[test]
@@ -827,7 +831,6 @@ fn group_rename_menu_to_header_editor() {
 /// header: typing replaces the default name.
 #[test]
 fn new_group_prompts_for_name() {
-    use egui_kittest::kittest::Queryable as _;
     use egui_kittest::Harness;
 
     let _storage = isolate_storage();

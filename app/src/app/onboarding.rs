@@ -247,8 +247,8 @@ impl WritingApp {
             let before = sheet.content.len();
             let anchor = "## Loading a stylesheet\n\n1. Click the share/export button in the top bar.\n2. The menu shows the active style — `Style: Built-in` until you load one.\n3. Choose `Load style (.css)…` and pick a `.css` file.\n4. Export as usual. The style applies to every export until you change it.\n5. Choose `Use built-in style` to go back to the default look.\n\nThe loaded style is saved with your library and stays active across restarts.\n";
             let section = "## Managing styles\n\nExport styles live as `.css` files in the app's styles folder, so they survive restarts and can be edited in any text editor.\n\n1. Click the share/export button in the top bar.\n2. The menu shows the active style — `Style: Built-in` until you pick one — followed by every saved style. A filled dot marks the active one; opening it offers Apply, Edit, and Remove.\n3. `＋ New style…` starts one from a starter template: name it, write CSS, Save. `Edit…` on a style opens the same editor; Save writes it back.\n4. `Load style (.css)…` imports a file from anywhere into the styles folder.\n5. `Remove` deletes a style file for good; removing the active style returns to Built-in.\n6. Export as usual. The active style applies to every export until you change it.\n\nEditing a `.css` file by hand works too: the app re-reads the active style on every export, so outside edits take effect immediately — no need to re-apply.\n";
-            if sheet.content.contains(&anchor) {
-                sheet.content = sheet.content.replace(&anchor, &section);
+            if sheet.content.contains(anchor) {
+                sheet.content = sheet.content.replace(anchor, section);
             }
             if sheet.content.len() != before {
                 sheet.modified = SystemTime::now();
@@ -273,7 +273,7 @@ impl WritingApp {
             let anchor = "2. The menu shows the active style — `Style: Built-in` until you pick one — followed by every saved style. A filled dot marks the active one; opening it offers Apply, Edit, and Remove.\n";
             let section = "2. The menu shows the active style — `Style: Built-in` until you pick one — followed by every saved style. A filled dot marks the active one; opening it offers Apply, Edit, and Remove.\n3. Two styles are always available: Built-in (the default look) and Professional (a clean, sans-serif theme). Professional's submenu offers `Edit as copy`, which opens it in the editor under a new name, ready to customize.\n";
             if sheet.content.contains(anchor) && !sheet.content.contains("Edit as copy") {
-                sheet.content = sheet.content.replace(anchor, &section);
+                sheet.content = sheet.content.replace(anchor, section);
                 // Renumber the steps that followed the insertion.
                 sheet.content = sheet.content.replace(
                     "3. `＋ New style…` starts one",

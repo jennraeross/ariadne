@@ -660,7 +660,6 @@ impl AppTheme {
 
     /// Paint roles live on [`ResolvedTheme`]; [`ThemePalette`] holds the data.
     // (Built-in tables, polarity, and titles follow.)
-
     /// Built-in theme as an effectively active theme.
     pub(crate) fn resolved(self) -> ResolvedTheme {
         ResolvedTheme {
@@ -744,10 +743,6 @@ impl ResolvedTheme {
     }
     pub(crate) fn ed_marker(self) -> Color32 {
         self.palette.ed_marker
-    }
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn ed_heading(self) -> Color32 {
-        self.palette.ed_heading
     }
     pub(crate) fn ed_code(self) -> Color32 {
         self.palette.ed_code

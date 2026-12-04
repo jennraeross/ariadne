@@ -54,7 +54,7 @@ impl WritingApp {
     /// every copy forever.
     pub(crate) fn dedupe_duplicate_groups(
         groups: &mut Vec<Group>,
-        sheets: &mut Vec<Sheet>,
+        sheets: &mut [Sheet],
         tombs: &mut Vec<Tombstone>,
     ) -> bool {
         let mut changed = false;
@@ -228,6 +228,7 @@ impl WritingApp {
             Some(true) => {
                 // Keep the winner: drop the copy.
                 let removed = self.sheets.remove(copy_idx);
+                self.forget_history_for_sheet(&removed.id);
                 if !self.tombstones.iter().any(|t| t.id == removed.id) {
                     self.tombstones.push(Tombstone {
                         id: removed.id,
@@ -240,7 +241,6 @@ impl WritingApp {
                     .and_then(|s| s.group)
                     .or_else(|| self.sheets.iter().find_map(|s| s.group));
                 self.remap_after_remove(copy_idx, fallback);
-                self.forget_history_above(copy_idx);
                 self.status = "Conflict resolved: kept current version".to_string();
             }
             Some(false) => {
@@ -252,6 +252,7 @@ impl WritingApp {
                 self.sheets[winner_idx].trashed = trashed;
                 self.sheets[winner_idx].modified = modified;
                 let removed = self.sheets.remove(copy_idx);
+                self.forget_history_for_sheet(&removed.id);
                 if !self.tombstones.iter().any(|t| t.id == removed.id) {
                     self.tombstones.push(Tombstone {
                         id: removed.id,
@@ -264,7 +265,6 @@ impl WritingApp {
                     .and_then(|s| s.group)
                     .or_else(|| self.sheets.iter().find_map(|s| s.group));
                 self.remap_after_remove(copy_idx, fallback);
-                self.forget_history_above(copy_idx);
                 self.status = "Conflict resolved: kept synced version".to_string();
             }
             None => {
@@ -503,13 +503,5 @@ impl MergeReport {
             || self.conflict_copies > 0
             || self.updated_in_place > 0
             || self.dropped_tombstoned > 0
-    }
-
-    pub(crate) fn absorb(&mut self, other: MergeReport) {
-        self.adopted_sheets += other.adopted_sheets;
-        self.adopted_groups += other.adopted_groups;
-        self.conflict_copies += other.conflict_copies;
-        self.updated_in_place += other.updated_in_place;
-        self.dropped_tombstoned += other.dropped_tombstoned;
     }
 }

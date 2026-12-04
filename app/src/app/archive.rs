@@ -84,18 +84,14 @@ impl WritingApp {
         if let Ok(text) = serde_json::to_vec_pretty(&saved) {
             files.push(("library.json".to_string(), text));
         }
-        // History keyed by sheet UUID: indices are session-local and would
-        // point at the wrong sheets after a reorder or merge.
-        let mut history: std::collections::BTreeMap<String, &Vec<Snapshot>> =
-            std::collections::BTreeMap::new();
-        for (idx, snaps) in self.history.iter() {
-            if snaps.is_empty() {
-                continue;
-            }
-            if let Some(sheet) = self.sheets.get(*idx) {
-                history.insert(sheet.id.clone(), snaps);
-            }
-        }
+        // History is already keyed by sheet UUID, so it survives reorders
+        // and merges.
+        let history: std::collections::BTreeMap<&str, &Vec<Snapshot>> = self
+            .history
+            .iter()
+            .filter(|(_, snaps)| !snaps.is_empty())
+            .map(|(id, snaps)| (id.as_str(), snaps))
+            .collect();
         if let Ok(text) = serde_json::to_vec_pretty(&history) {
             files.push(("history.json".to_string(), text));
         }
@@ -330,11 +326,11 @@ impl WritingApp {
             {
                 let mut history_changed = false;
                 for (uuid, mut snaps) in map {
-                    let Some(idx) = self.sheets.iter().position(|s| s.id == uuid) else {
+                    if !self.sheets.iter().any(|s| s.id == uuid) {
                         continue;
-                    };
+                    }
                     snaps.truncate(Self::MAX_SNAPSHOTS);
-                    let list = self.history.entry(idx).or_default();
+                    let list = self.history.entry(uuid).or_default();
                     let before_len = list.len();
                     list.extend(snaps);
                     list.sort_by_key(|s| s.at);

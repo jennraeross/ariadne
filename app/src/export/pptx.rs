@@ -62,7 +62,7 @@ impl WritingApp {
         const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
         const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         const NS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
-        let (SLD_W, SLD_H) = aspect.pptx_size();
+        let (sld_w, sld_h) = aspect.pptx_size();
         fn hex(c: Color32) -> String {
             format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
         }
@@ -122,6 +122,7 @@ impl WritingApp {
             )
         }
         // One paragraph from inline spans.
+        #[allow(clippy::too_many_arguments)]
         fn para(
             spans: &[Span],
             bold: bool,
@@ -361,15 +362,15 @@ impl WritingApp {
             // audience window's center-crop; `fit` matches its contain
             // behavior for stacked images.
             let mut placed: Vec<PlacedImg> = Vec::new();
-            let mut place_image = |alt: &str,
-                                   src: &str,
-                                   x: i64,
-                                   y: i64,
-                                   bw: i64,
-                                   bh: i64,
-                                   out: &mut Vec<PlacedImg>,
-                                   images: &mut ImageStore,
-                                   cover: bool| {
+            let place_image = |alt: &str,
+                               src: &str,
+                               x: i64,
+                               y: i64,
+                               bw: i64,
+                               bh: i64,
+                               out: &mut Vec<PlacedImg>,
+                               images: &mut ImageStore,
+                               cover: bool| {
                 let Some((bytes, kind)) = self.resolve_image_bytes(src) else {
                     return false;
                 };
@@ -399,7 +400,7 @@ impl WritingApp {
                     )
                 } else {
                     let mut scale = (bw as f64 / w_emu).min(bh as f64 / h_emu);
-                    scale = scale.min(1.0).max(0.01);
+                    scale = scale.clamp(0.01, 1.0);
                     let cx = (w_emu * scale) as i64;
                     let cy = (h_emu * scale) as i64;
                     // Center within the box.
@@ -422,19 +423,19 @@ impl WritingApp {
             match layout {
                 SlideLayout::FullBleed => {
                     if let Some((alt, src)) = img_srcs.first() {
-                        place_image(alt, src, 0, 0, SLD_W, SLD_H, &mut placed, &mut images, true);
+                        place_image(alt, src, 0, 0, sld_w, sld_h, &mut placed, &mut images, true);
                     }
                 }
                 SlideLayout::Split { image_left } => {
-                    let half = SLD_W / 2;
+                    let half = sld_w / 2;
                     let ix = if image_left { 0i64 } else { half };
-                    let cells = Self::pptx_grid_cells(ix, 0, half, SLD_H, img_srcs.len());
+                    let cells = Self::pptx_grid_cells(ix, 0, half, sld_h, img_srcs.len());
                     for ((alt, src), (x, y, bw, bh)) in img_srcs.iter().take(4).zip(cells.iter()) {
                         place_image(alt, src, *x, *y, *bw, *bh, &mut placed, &mut images, true);
                     }
                 }
                 SlideLayout::Grid => {
-                    let cells = Self::pptx_grid_cells(0, 0, SLD_W, SLD_H, img_srcs.len());
+                    let cells = Self::pptx_grid_cells(0, 0, sld_w, sld_h, img_srcs.len());
                     for ((alt, src), (x, y, bw, bh)) in img_srcs.iter().take(4).zip(cells.iter()) {
                         place_image(alt, src, *x, *y, *bw, *bh, &mut placed, &mut images, true);
                     }
@@ -446,7 +447,7 @@ impl WritingApp {
                         let strip_y = 4_400_000i64;
                         let strip_h = 2_100_000i64;
                         let gap = 228_600i64;
-                        let avail_w = SLD_W - 914_400 - gap * (n - 1).max(0);
+                        let avail_w = sld_w - 914_400 - gap * (n - 1).max(0);
                         let cell_w = (avail_w / n.max(1)).max(500_000);
                         for (k, (alt, src)) in img_srcs.iter().enumerate() {
                             let x = 457_200 + k as i64 * (cell_w + gap);
@@ -467,9 +468,9 @@ impl WritingApp {
             }
             // Shape geometry per layout (derived from the slide size so
             // both 16:9 and 4:3 keep the same margins and text sizes).
-            let half = SLD_W / 2;
-            let title_w = SLD_W - 914_400;
-            let body_wide = SLD_W - 1_279_200;
+            let half = sld_w / 2;
+            let title_w = sld_w - 914_400;
+            let body_wide = sld_w - 1_279_200;
             let split_text_w = (half - 996_000).max(2_000_000);
             // The title box stays inside the text column on split slides:
             // a full-width box would run underneath the image and PowerPoint
@@ -513,18 +514,17 @@ impl WritingApp {
                 "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>\
             <p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{w}\" cy=\"{h}\"/>\
             <a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm></p:grpSpPr>",
-                w = SLD_W,
-                h = SLD_H
+                w = sld_w,
+                h = sld_h
             ));
             let mut next_id = 2u32;
-            if layout != SlideLayout::FullBleed && layout != SlideLayout::Grid
-                || title != "(untitled)"
-            {
-                if !((layout == SlideLayout::FullBleed || layout == SlideLayout::Grid)
+            if (layout != SlideLayout::FullBleed && layout != SlideLayout::Grid
+                || title != "(untitled)")
+                && !((layout == SlideLayout::FullBleed || layout == SlideLayout::Grid)
                     && slide.title.is_empty())
-                {
-                    tree.push_str(&format!(
-                        "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Title\"/>\
+            {
+                tree.push_str(&format!(
+                    "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Title\"/>\
                      <p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr>\
                      <p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>\
                      <p:spPr><a:xfrm><a:off x=\"{x}\" y=\"{y}\"/>\
@@ -532,14 +532,13 @@ impl WritingApp {
                      <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\
                      <p:txBody><a:bodyPr wrap=\"square\" anchor=\"ctr\">\
                      <a:normAutofit/></a:bodyPr><a:lstStyle/>{title_para}</p:txBody></p:sp>",
-                        id = next_id,
-                        x = title_off.0,
-                        y = title_off.1,
-                        tw = title_w,
-                        title_para = title_para,
-                    ));
-                    next_id += 1;
-                }
+                    id = next_id,
+                    x = title_off.0,
+                    y = title_off.1,
+                    tw = title_w,
+                    title_para = title_para,
+                ));
+                next_id += 1;
             }
             if has_body {
                 // Split slides vertically center their text on screen, so
@@ -685,7 +684,7 @@ impl WritingApp {
          <p:sldIdLst>{sld_ids}</p:sldIdLst>\
          <p:sldSz cx=\"{w}\" cy=\"{h}\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>",
         ns_a = NS_A, ns_r = NS_R, ns_p = NS_P,
-        notes_ids = notes_slide_ids, sld_ids = sld_ids, w = SLD_W, h = SLD_H,
+        notes_ids = notes_slide_ids, sld_ids = sld_ids, w = sld_w, h = sld_h,
     );
         let mut pres_rels = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -707,7 +706,7 @@ impl WritingApp {
         <p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">\
         <p:cSld><p:bg><p:bgPr/></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{w}\" cy=\"{h}\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>\
         <p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>\
-        <p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"4400\"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz=\"1800\"/></a:lvl1pPr></p:bodyStyle></p:txStyles></p:sldMaster>", w = SLD_W, h = SLD_H);
+        <p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"4400\"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz=\"1800\"/></a:lvl1pPr></p:bodyStyle></p:txStyles></p:sldMaster>", w = sld_w, h = sld_h);
         const SLIDE_MASTER_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
         <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>\
@@ -802,11 +801,9 @@ impl WritingApp {
                 format!("ppt/slides/slide{i}.xml"),
                 slide_xml.clone().into_bytes(),
             ));
-            let mut rels = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+            let mut rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-             <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>"
-        );
+             <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>".to_string();
             for p in &slide_imgs[k] {
                 let ext = images.items[p.idx].name.rsplit('.').next().unwrap_or("png");
                 let mime = match ext {

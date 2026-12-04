@@ -395,7 +395,7 @@ impl ExportTheme {
             if c == '/' && chars.peek() == Some(&'*') {
                 chars.next();
                 let mut prev_star = false;
-                while let Some(c2) = chars.next() {
+                for c2 in chars.by_ref() {
                     if prev_star && c2 == '/' {
                         break;
                     }
@@ -608,10 +608,9 @@ impl ExportTheme {
                 t => {
                     if let Some(dim) = named(t) {
                         size = Some(dim);
-                    } else if let Some(pt) = Self::parse_page_length(t) {
-                        lengths.push(pt);
                     } else {
-                        return None;
+                        let pt = Self::parse_page_length(t)?;
+                        lengths.push(pt);
                     }
                 }
             }

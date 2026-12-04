@@ -92,6 +92,7 @@ pub(crate) enum PaletteCommand {
     SettingsTab(SettingsTab),
     ToggleTheme,
     CheckUpdates,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     RecoverLibrary,
     ImportArchive,
     ImportManuscript,
@@ -125,9 +126,7 @@ pub(crate) enum UpdateStatus {
     #[default]
     Idle,
     Checking,
-    UpToDate {
-        checked_unix: u64,
-    },
+    UpToDate,
     Available {
         info: update::ReleaseInfo,
     },

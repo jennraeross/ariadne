@@ -36,22 +36,17 @@ pub(crate) enum PaneFocus {
     Editor,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize, Default)]
 pub(crate) enum ExportFormat {
     Md,
     Rtf,
+    #[default]
     Pdf,
     Html,
     Docx,
     Epub,
     Odt,
     Latex,
-}
-
-impl Default for ExportFormat {
-    fn default() -> Self {
-        ExportFormat::Pdf
-    }
 }
 
 /// One sheet's worth of export content for the live preview.
@@ -110,7 +105,6 @@ pub(crate) struct Snapshot {
 #[derive(Default)]
 pub(crate) struct PreviewCache {
     pub(crate) key: Option<u64>,
-    pub(crate) items: Vec<PreviewItem>,
     pub(crate) galleys: Vec<Option<std::sync::Arc<egui::Galley>>>,
     pub(crate) img_sizes: Vec<Option<(f32, f32)>>,
     pub(crate) heights: Vec<f32>,
@@ -155,11 +149,6 @@ pub(crate) enum PreviewItem {
 }
 
 impl ExportFormat {
-    pub(crate) fn all() -> [ExportFormat; 8] {
-        use ExportFormat::*;
-        [Md, Html, Rtf, Pdf, Docx, Odt, Epub, Latex]
-    }
-
     pub(crate) fn label(self) -> &'static str {
         match self {
             ExportFormat::Md => "Markdown (.md)",

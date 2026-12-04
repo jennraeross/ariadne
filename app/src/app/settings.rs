@@ -43,15 +43,11 @@ impl WritingApp {
         let mid = screen.width() < 980.0;
         let rail_w = if mid { 168.0 } else { 200.0 };
         let size = Vec2::new(
-            (screen.width() - 48.0).min(760.0).max(420.0),
+            (screen.width() - 48.0).clamp(420.0, 760.0),
             (screen.height() - 96.0).clamp(420.0, 780.0),
         );
-        eprintln!(
-            "settings screen={screen:?} ppp={} size={size:?}",
-            ctx.pixels_per_point()
-        );
         egui::Window::new("Settings")
-        .id(egui::Id::new("settings_modal"))
+        .id(egui::Id::unique("settings_modal"))
         .open(&mut open)
         .title_bar(false)
         .collapsible(false)
@@ -709,16 +705,14 @@ impl WritingApp {
                 .color(self.theme.text_dim()),
             );
             ui.horizontal(|ui| {
-                if !on_drive && using_drive {
-                    if ui.button("Move iCloud section to iCloud Drive").clicked() {
+                if !on_drive && using_drive
+                    && ui.button("Move iCloud section to iCloud Drive").clicked() {
                         do_move_icloud = true;
                     }
-                }
-                if on_drive {
-                    if ui.button("Move iCloud section back to this Mac").clicked() {
+                if on_drive
+                    && ui.button("Move iCloud section back to this Mac").clicked() {
                         do_unmove_icloud = true;
                     }
-                }
                 let conflicts = self.conflict_pairs().len();
                 if conflicts > 0 {
                     let label = if conflicts == 1 {
@@ -835,7 +829,7 @@ impl WritingApp {
                     );
                     ui.spinner();
                 }
-                UpdateStatus::UpToDate { .. } => {
+                UpdateStatus::UpToDate => {
                     ui.label(
                         RichText::new("You are on the latest version.")
                             .small()
@@ -1115,7 +1109,7 @@ impl WritingApp {
             }
         }
         // Apply deepest-first so indices stay valid as sheets are removed.
-        resolve.sort_by(|a, b| b.1.cmp(&a.1));
+        resolve.sort_by_key(|b| std::cmp::Reverse(b.1));
         for (wi, ci, action) in resolve {
             self.resolve_conflict(wi, ci, action);
         }
@@ -1214,7 +1208,7 @@ impl WritingApp {
         );
         let resp = ui.interact(
             close_rect,
-            ui.id().with("modal-close"),
+            ui.scope_id().with("modal-close"),
             egui::Sense::click(),
         );
         ui.painter().text(

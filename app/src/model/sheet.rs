@@ -6,9 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::icons as icon;
 
-#[cfg(feature = "dialogs")]
-use crate::ExportFormat;
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Sheet {
     /// Stable identity across devices and file splits. Absent in older
@@ -282,7 +279,6 @@ pub(crate) enum PendingDialog {
     },
     SaveExport {
         bytes: Vec<u8>,
-        fmt: ExportFormat,
         count: usize,
         noun: String,
         warnings: Vec<String>,

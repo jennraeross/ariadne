@@ -21,6 +21,23 @@ use crate::{
     ThemeEditorState, Tombstone, UpdateState, WindowState,
 };
 
+/// Image bytes cache keyed by source; `None` records a failed load.
+type ImageBytesCache =
+    std::cell::RefCell<std::collections::HashMap<String, Option<(Vec<u8>, String)>>>;
+/// Per-sheet metrics (words, characters) keyed by UUID.
+type MetricsCache =
+    std::cell::RefCell<std::collections::HashMap<String, (SystemTime, usize, usize)>>;
+/// Card title + preview keyed by UUID.
+type CardCache =
+    std::cell::RefCell<std::collections::HashMap<String, (SystemTime, Arc<(String, String)>)>>;
+/// Lowercased body keyed by UUID.
+type LowerCache = std::cell::RefCell<std::collections::HashMap<String, (SystemTime, Arc<String>)>>;
+/// Parsed internal links keyed by UUID.
+type LinksCache =
+    std::cell::RefCell<std::collections::HashMap<String, (SystemTime, Arc<Vec<(String, String)>>)>>;
+/// Dashboard backlink scan keyed by library stamp and target UUID.
+type BacklinksCache = std::cell::RefCell<Option<(u64, String, Arc<Vec<(String, String)>>)>>;
+
 pub(crate) struct WritingApp {
     pub(crate) groups: Vec<Group>,
     pub(crate) sheets: Vec<Sheet>,
@@ -247,9 +264,9 @@ pub(crate) struct WritingApp {
     pub(crate) group_rename_draft: String,
     /// Request keyboard focus (plus select-all) in the rename field once.
     pub(crate) group_rename_focus: bool,
-    /// Saved versions of sheet contents, keyed by sheet index. Bounded per
+    /// Saved versions of sheet contents, keyed by sheet UUID. Bounded per
     /// sheet; persisted to a sidecar file next to the library.
-    pub(crate) history: std::collections::HashMap<usize, Vec<Snapshot>>,
+    pub(crate) history: std::collections::HashMap<String, Vec<Snapshot>>,
     /// Whether the live export preview window (separate OS window) is open.
     /// Session-only: never persisted, never screenshotted.
     pub(crate) preview_window_open: bool,
@@ -335,8 +352,7 @@ pub(crate) struct WritingApp {
     /// Session-only.
     pub(crate) present_open_ticks: usize,
     /// Resolved image bytes cache (`src` -> bytes + kind). Session-only.
-    pub(crate) image_bytes_cache:
-        std::cell::RefCell<std::collections::HashMap<String, Option<(Vec<u8>, String)>>>,
+    pub(crate) image_bytes_cache: ImageBytesCache,
     /// Decoded image dimensions cache (`src` -> w/h). Session-only.
     pub(crate) image_dims_cache:
         std::cell::RefCell<std::collections::HashMap<String, Option<(u32, u32)>>>,
@@ -354,26 +370,24 @@ pub(crate) struct WritingApp {
     pub(crate) mirror_files: std::collections::HashMap<PathBuf, MirrorFileState>,
     /// Mirror attachments last copied, keyed by destination path.
     pub(crate) mirror_assets: std::collections::HashMap<PathBuf, MirrorAssetState>,
+    /// Last failure writing a synced store's mirror, with that store's
+    /// directory. Session-only; drives the "Not synced" status and is
+    /// cleared by the next clean pass over the same store.
+    pub(crate) mirror_error: Option<(PathBuf, String)>,
     /// Pending irreversible action awaiting confirmation. Session-only.
     pub(crate) confirm_delete: Option<ConfirmDelete>,
     /// Per-sheet metrics (words, chars) keyed by UUID. Session-only.
-    pub(crate) metrics_cache:
-        std::cell::RefCell<std::collections::HashMap<String, (SystemTime, usize, usize)>>,
+    pub(crate) metrics_cache: MetricsCache,
     /// Per-sheet card title + preview keyed by UUID. Session-only.
-    pub(crate) card_cache:
-        std::cell::RefCell<std::collections::HashMap<String, (SystemTime, Arc<(String, String)>)>>,
+    pub(crate) card_cache: CardCache,
     /// Per-sheet lowercased body, for search without re-lowercasing every
     /// frame. Session-only.
-    pub(crate) lower_cache:
-        std::cell::RefCell<std::collections::HashMap<String, (SystemTime, Arc<String>)>>,
+    pub(crate) lower_cache: LowerCache,
     /// Per-sheet parsed internal links keyed by UUID. Session-only.
-    pub(crate) links_cache: std::cell::RefCell<
-        std::collections::HashMap<String, (SystemTime, Arc<Vec<(String, String)>>)>,
-    >,
+    pub(crate) links_cache: LinksCache,
     /// Dashboard backlink scan for one target sheet, keyed by a library
     /// stamp and target UUID. Session-only.
-    pub(crate) backlinks_cache:
-        std::cell::RefCell<Option<(u64, String, Arc<Vec<(String, String)>>)>>,
+    pub(crate) backlinks_cache: BacklinksCache,
     pub(crate) status: String,
     pub(crate) screenshot_path: Option<PathBuf>,
     pub(crate) frame_count: u32,
@@ -644,6 +658,7 @@ impl WritingApp {
             save_retry_at: None,
             mirror_files: std::collections::HashMap::new(),
             mirror_assets: std::collections::HashMap::new(),
+            mirror_error: None,
             confirm_delete: None,
             metrics_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             card_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -1087,15 +1102,15 @@ blockquote {
     /// is the single source of truth; it is baked in at compile time.
     pub(crate) const PRESENT_DEMO: &str = include_str!("../../../example-slideshow.md");
 
-    /// Cross-device sync and per-section storage.
-    ///
-    /// The library is split across two stores sharing one schema. The local
-    /// `library.json` holds the Documents/GoogleDrive sections plus all
-    /// settings; the iCloud store file holds only the iCloud section. Both
-    /// are union-merged on load and reconciled on save, so either side can
-    /// advance independently without silent overwrites.
+    // Cross-device sync and per-section storage.
+    //
+    // The library is split across two stores sharing one schema. The local
+    // `library.json` holds the Documents/GoogleDrive sections plus all
+    // settings; the iCloud store file holds only the iCloud section. Both
+    // are union-merged on load and reconciled on save, so either side can
+    // advance independently without silent overwrites.
 
-    /// Quiet period after the last local edit before a save is pushed to
+    /// Quiet period after the last edit before a save is pushed to
     /// Google Drive (coalesces keystrokes into one upload).
     pub(crate) const GDRIVE_PUSH_QUIET_SECS: f64 = 5.0;
     /// Background Drive poll cadence, mirroring the iCloud check.
@@ -1103,8 +1118,6 @@ blockquote {
 
     /// Quiet period after the last edit before the deferred save runs.
     pub(crate) const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
-    /// Delay between automatic retries of a failed local save.
-    pub(crate) const SAVE_RETRY: Duration = Duration::from_secs(5);
 
     /// Maximum snapshots kept per sheet, and minimum age between automatic
     /// ones. Manual snapshots always go through (unless identical).

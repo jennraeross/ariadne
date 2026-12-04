@@ -389,7 +389,7 @@ impl WritingApp {
                         !self
                             .present_colors
                             .iter()
-                            .any(|c| c.eq_ignore_ascii_case(*p))
+                            .any(|c| c.eq_ignore_ascii_case(p))
                     })
                     .unwrap_or(&PRESETS[0]);
                 self.present_colors.push(next.to_string());

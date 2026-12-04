@@ -148,7 +148,7 @@ impl WritingApp {
                             self.update_state.status = UpdateStatus::Available { info };
                             self.status = "A new version of Ariadne is available".to_string();
                         } else {
-                            self.update_state.status = UpdateStatus::UpToDate { checked_unix };
+                            self.update_state.status = UpdateStatus::UpToDate;
                         }
                     }
                     Err(msg) => {

@@ -83,6 +83,7 @@ impl WritingApp {
     }
 
     /// The plain search: substring, case as asked, no pattern syntax.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn find_matches(content: &str, query: &str, case: bool) -> Vec<(usize, usize)> {
         Self::find_matches_with(content, query, &Self::find_options(case, false, false))
             .unwrap_or_default()
@@ -264,6 +265,7 @@ impl WritingApp {
     /// Replace every non-overlapping `query` hit with `replacement`.
     /// Returns the merged text plus the number of replacements made.
     /// Matching follows [`Self::find_matches`] (same case handling).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn replace_all_in(
         content: &str,
         query: &str,
@@ -370,6 +372,7 @@ impl WritingApp {
     /// Replace matches in `content` at char range `(s, e)` with
     /// `replacement`, returning the merged content and the (clamped)
     /// index the next match slides into.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_replace_at(
         content: &str,
         matches: &[(usize, usize)],
@@ -553,8 +556,8 @@ impl WritingApp {
             self.find_global_index = self.find_global_index.min(total - 1);
         }
 
-        let field = egui::Id::new("find_field");
-        let replace_field = egui::Id::new("find_replace_field");
+        let field = egui::Id::unique("find_field");
+        let replace_field = egui::Id::unique("find_replace_field");
         let focused = ui.ctx().memory(|m| m.focused());
         if focused != Some(field) && focused != Some(replace_field) {
             ui.memory_mut(|m| m.request_focus(field));

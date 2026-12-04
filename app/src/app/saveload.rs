@@ -478,6 +478,7 @@ impl WritingApp {
     /// it into memory first so saves never clobber another device's edits.
     /// Unparseable files are skipped (transient iCloud partial, retried next
     /// save). Returns true when the merge changed memory.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn merge_store_file(
         groups: &mut Vec<Group>,
         sheets: &mut Vec<Sheet>,
@@ -514,6 +515,7 @@ impl WritingApp {
     /// Merge downloaded store bytes (file or Drive payload) into memory.
     /// Hash-gated on `key` so unchanged bytes are a no-op. Returns true when
     /// the merge changed memory.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn merge_store_bytes(
         groups: &mut Vec<Group>,
         sheets: &mut Vec<Sheet>,
@@ -533,7 +535,7 @@ impl WritingApp {
             return false;
         }
         let before = (groups.len(), sheets.len(), tombs.len());
-        let Ok(store) = serde_json::from_slice::<SavedLibrary>(&bytes) else {
+        let Ok(store) = serde_json::from_slice::<SavedLibrary>(bytes) else {
             return false;
         };
         if store.version != 1 {
@@ -578,7 +580,7 @@ impl WritingApp {
         }
         // Files are section-pure by construction; the merge itself is
         // UUID-based and needs no section filtering.
-        let mut pseudo = SavedLibrary {
+        let pseudo = SavedLibrary {
             version: 1,
             groups: store.groups,
             sheets: store.sheets,
@@ -635,11 +637,11 @@ impl WritingApp {
             dirty: false,
         };
         let rep = Self::merge_store_content(groups, sheets, tombs, &pseudo);
-        let changed = rep.changed()
+
+        rep.changed()
             || groups.len() != before.0
             || sheets.len() != before.1
-            || tombs.len() != before.2;
-        changed
+            || tombs.len() != before.2
     }
 
     /// Stable global order: sheets listed in `order` keep that sequence;

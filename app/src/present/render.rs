@@ -261,6 +261,7 @@ impl WritingApp {
     /// background). Allocates precisely `target`, so surrounding layout is
     /// unaffected — no clip scrollers, no out-of-flow painting.
     /// `body_font` is only for the missing-image fallback.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_cover_image(
         &mut self,
         ctx: &egui::Context,
@@ -298,6 +299,7 @@ impl WritingApp {
 
     /// One grid cell: cover image when resolvable, otherwise a fixed-size
     /// missing-image box so the grid stays aligned.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_grid_cell(
         &mut self,
         ctx: &egui::Context,
@@ -328,6 +330,7 @@ impl WritingApp {
     /// tall), three use two on top plus one full-width below, four form
     /// a 2x2. Cells tile exactly with no gutters and center-crop, matching
     /// the full-bleed cover grids of the PDF/PPTX exports.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_image_grid(
         &mut self,
         ctx: &egui::Context,
@@ -449,6 +452,7 @@ impl WritingApp {
     /// sizes are valid (it's meaningless inside horizontal layouts).
     /// `index` selects the rotating custom background (`slide i` uses
     /// `colors[i % len]`) and drives the scheme for the whole slide.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_slide(
         &mut self,
         ctx: &egui::Context,
@@ -520,7 +524,7 @@ impl WritingApp {
                 let scheme_c = scheme;
                 let header_c = header_font.clone();
                 let body_c = body_font.clone();
-                let mut text_side = |s: &mut Self, ui: &mut egui::Ui| {
+                let text_side = |s: &mut Self, ui: &mut egui::Ui| {
                     ui.allocate_ui_with_layout(
                         Vec2::new(half_w, row_h),
                         egui::Layout::top_down(egui::Align::LEFT),
@@ -551,7 +555,7 @@ impl WritingApp {
                 };
                 let scheme_i = scheme;
                 let body_i = body_font.clone();
-                let mut image_side = |s: &mut Self, ui: &mut egui::Ui| {
+                let image_side = |s: &mut Self, ui: &mut egui::Ui| {
                     s.render_image_grid(
                         ctx,
                         ui,
@@ -617,7 +621,7 @@ impl WritingApp {
                                     let max_w = ui.available_width().max(80.0);
                                     let max_h = 420.0 * scale;
                                     let fit =
-                                        (max_w / native.x).min(max_h / native.y).min(1.0).max(0.05);
+                                        (max_w / native.x).min(max_h / native.y).clamp(0.05, 1.0);
                                     ui.add(
                                         egui::Image::new(&handle).fit_to_exact_size(native * fit),
                                     );

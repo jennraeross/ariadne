@@ -17,23 +17,25 @@ fn click_and_drag_widget_selects_clicks_and_starts_drags() {
     let pos = egui::Pos2::new(100.0, 100.0);
     let rect = egui::Rect::from_min_size(pos, egui::vec2(120.0, 28.0));
     let show_ui = |ui: &mut egui::Ui, c: &Rc<Cell<bool>>, d: &Rc<Cell<bool>>| {
-        let r = ui.interact(rect, egui::Id::new("row"), egui::Sense::click_and_drag());
+        let r = ui.interact(rect, egui::Id::unique("row"), egui::Sense::click_and_drag());
         if r.clicked() {
             c.set(true);
         }
-        if ui.ctx().is_being_dragged(egui::Id::new("row")) {
+        if ui.ctx().is_being_dragged(egui::Id::unique("row")) {
             d.set(true);
         }
     };
-    let mut run = |events: Vec<egui::Event>| {
+    let run = |events: Vec<egui::Event>| {
         let c = clicked.clone();
         let d = dragged.clone();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(800.0, 600.0),
-        ));
-        input.events = events;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        };
         run_frame(&ctx, input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 show_ui(ui, &c, &d);
@@ -131,41 +133,62 @@ fn sheet_hover_states_are_distinct_from_rest_and_selected() {
 fn history_snapshot_roundtrip_and_restore() {
     let _storage = isolate_storage();
     let mut app = sample_app();
+    let id = app.sheets[0].id.clone();
     // First snapshot is the baseline; identical content is skipped.
     assert!(app.snapshot_sheet(0));
     assert!(!app.snapshot_sheet(0));
-    assert_eq!(app.history.get(&0).map(|l| l.len()), Some(1));
+    assert_eq!(app.history.get(&id).map(|l| l.len()), Some(1));
     // Edits append, bounded at ten.
     for i in 0..12 {
         app.sheets[0].content = format!("# A v{i}");
         assert!(app.snapshot_sheet(0));
     }
-    assert_eq!(app.history.get(&0).map(|l| l.len()), Some(10));
+    assert_eq!(app.history.get(&id).map(|l| l.len()), Some(10));
     assert_eq!(
-        app.history[&0].first().map(|s| s.content.as_str()),
+        app.history[&id].first().map(|s| s.content.as_str()),
         Some("# A v2")
     );
     assert_eq!(
-        app.history[&0].last().map(|s| s.content.as_str()),
+        app.history[&id].last().map(|s| s.content.as_str()),
         Some("# A v11")
     );
     // Restore swaps content back and keeps the replaced text.
     app.sheets[0].content = "# A current".to_string();
     assert!(app.restore_snapshot(0, 0));
     assert_eq!(app.sheets[0].content, "# A v2");
-    assert!(app.history[&0].iter().any(|s| s.content == "# A current"));
+    assert!(app.history[&id].iter().any(|s| s.content == "# A current"));
     // Unknown indices are a clean no-op.
     assert!(!app.restore_snapshot(99, 0));
     assert!(!app.snapshot_sheet(99));
-    // The sidecar survives a reload.
+    let path = WritingApp::history_path().expect("temp path");
+    // The sidecar survives a reload, keyed by the sheet's UUID.
     app.save_history();
     app.history.clear();
     app.load_history();
-    assert_eq!(app.history.get(&0).map(|l| l.len()), Some(10));
-    // Permanent deletion drops that sheet's history and shifts the rest.
-    let mut shifted = sample_app();
-    shifted.history.insert(
-        1,
+    assert_eq!(app.history.get(&id).map(|l| l.len()), Some(10));
+    // An index-keyed sidecar from before the UUID move still attaches to
+    // the right sheet.
+    std::fs::write(
+        &path,
+        r#"{"0":[{"content":"from the old sidecar","at":1,"manual":false}]}"#,
+    )
+    .unwrap();
+    app.history.clear();
+    app.load_history();
+    assert_eq!(
+        app.history
+            .get(&id)
+            .and_then(|l| l.first())
+            .map(|s| s.content.as_str()),
+        Some("from the old sidecar")
+    );
+    // Permanent deletion drops only that sheet's history; UUID keys mean
+    // no other sheet's snapshots move.
+    let mut deleted = sample_app();
+    let gone = deleted.sheets[0].id.clone();
+    let kept_id = deleted.sheets[1].id.clone();
+    deleted.history.insert(
+        gone.clone(),
         vec![
             Snapshot {
                 content: "one".to_string(),
@@ -179,40 +202,31 @@ fn history_snapshot_roundtrip_and_restore() {
             },
         ],
     );
-    shifted.history.insert(
-        2,
+    deleted.history.insert(
+        kept_id.clone(),
         vec![Snapshot {
             content: "two".to_string(),
             at: 3,
             manual: false,
         }],
     );
-    shifted.forget_history_above(0);
-    assert!(!shifted.history.contains_key(&2));
-    assert_eq!(
-        shifted.history.get(&0).map(|l| l.len()),
-        Some(2),
-        "old sheet 1 history moved down"
-    );
-    assert_eq!(
-        shifted.history.get(&1).map(|l| l.len()),
-        Some(1),
-        "old sheet 2 history moved down"
-    );
-    // Sheets with no history are unaffected.
-    let mut kept = sample_app();
-    kept.history.insert(
-        0,
+    deleted.forget_history_for_sheet(&gone);
+    assert!(!deleted.history.contains_key(&gone));
+    assert_eq!(deleted.history.get(&kept_id).map(|l| l.len()), Some(1));
+    // A delete for a sheet without history is a no-op.
+    let mut untouched = sample_app();
+    let only = untouched.sheets[0].id.clone();
+    untouched.history.insert(
+        only.clone(),
         vec![Snapshot {
             content: "zero".to_string(),
             at: 1,
             manual: false,
         }],
     );
-    kept.forget_history_above(5);
-    assert_eq!(kept.history.get(&0).map(|l| l.len()), Some(1));
+    untouched.forget_history_for_sheet("not-a-sheet");
+    assert_eq!(untouched.history.get(&only).map(|l| l.len()), Some(1));
     // Corrupt sidecar data loads as empty history, never panics.
-    let path = WritingApp::history_path().expect("temp path");
     std::fs::write(&path, "not json{{{").unwrap();
     app.history.clear();
     app.load_history();
@@ -289,7 +303,7 @@ fn full_width_row_click_on_text_selects() {
             |ui, state: &mut State| {
                 let resp = full_width_row(
                     ui,
-                    egui::Id::new("test-row"),
+                    egui::Id::unique("test-row"),
                     egui::Sense::click_and_drag(),
                     24.0,
                     false,
@@ -462,7 +476,7 @@ fn repro_editor_drag_full_stack() {
                     None,
                 )
             };
-            let edit_id = egui::Id::new("repro-editor-full");
+            let edit_id = egui::Id::unique("repro-editor-full");
             let avail = ui.available_size();
             let resp = ui.add(
                 egui::TextEdit::multiline(&mut state.text)
@@ -552,7 +566,7 @@ fn repro_editor_drag_with_app_layouter() {
                     None,
                 )
             };
-            let edit_id = egui::Id::new("repro-editor");
+            let edit_id = egui::Id::unique("repro-editor");
             let resp = ui.add(
                 egui::TextEdit::multiline(&mut state.text)
                     .font(egui::FontId::proportional(17.0))
@@ -662,7 +676,7 @@ fn repro_row_drag_layer_conflict() {
             |ui, state: &mut State| {
                 let resp = full_width_row(
                     ui,
-                    egui::Id::new("drag-row"),
+                    egui::Id::unique("drag-row"),
                     egui::Sense::click_and_drag(),
                     24.0,
                     false,
@@ -672,7 +686,7 @@ fn repro_row_drag_layer_conflict() {
                     },
                 );
                 state.row_rect = Some(resp.rect);
-                let drag_id = egui::Id::new("drag-row");
+                let drag_id = egui::Id::unique("drag-row");
                 if ui.ctx().is_being_dragged(drag_id) {
                     state.was_dragged = true;
                     egui::DragAndDrop::set_payload(ui.ctx(), 7usize);
@@ -811,17 +825,14 @@ fn repro_full_app_sheet_drag() {
     let node = harness.get_by_label("Welcome");
     let bounds = node.rect();
     let start = egui::pos2(
-        ((bounds.min.x + bounds.max.x) / 2.0) as f32,
-        ((bounds.min.y + bounds.max.y) / 2.0) as f32,
+        (bounds.min.x + bounds.max.x) / 2.0,
+        (bounds.min.y + bounds.max.y) / 2.0,
     );
     // Drop on the last card.
     wait_for_label(&mut harness, "Export Style Guide");
     let last = harness.get_by_label("Export Style Guide");
     let lb = last.rect();
-    let end = egui::pos2(
-        ((lb.min.x + lb.max.x) / 2.0) as f32,
-        ((lb.min.y + lb.max.y) / 2.0) as f32,
-    );
+    let end = egui::pos2((lb.min.x + lb.max.x) / 2.0, (lb.min.y + lb.max.y) / 2.0);
 
     let before: Vec<String> = harness
         .state()
@@ -1050,22 +1061,19 @@ fn keyword_manager_renames_merges_deletes_and_colors() {
     assert_eq!(app.keyword_counts().get("theme"), Some(&2));
     assert_eq!(app.sheets[0].keywords, vec!["theme".to_string()]);
     assert_eq!(app.sheets[1].keywords, vec!["theme".to_string()]);
-    assert!(app.keyword_styles.get("idea").is_none());
+    assert!(!app.keyword_styles.contains_key("idea"));
 
     app.save_library();
     let loaded = WritingApp::load_library().expect("library roundtrip");
-    assert_eq!(
-        loaded
-            .keyword_styles
-            .get("theme")
-            .map(|s| s.favorite)
-            .unwrap_or(false),
-        false
-    );
+    assert!(!loaded
+        .keyword_styles
+        .get("theme")
+        .map(|s| s.favorite)
+        .unwrap_or(false));
 
     app.delete_keyword("theme");
     assert!(app.keyword_counts().is_empty());
-    assert!(app.keyword_styles.get("theme").is_none());
+    assert!(!app.keyword_styles.contains_key("theme"));
 }
 
 // ---- Daily goals, deadline, history (H9) --------------------------
@@ -1082,6 +1090,7 @@ fn snapshot_now_button_records_and_confirms() {
         .build_eframe(|cc| WritingApp::new(cc, None));
     harness.set_size(egui::vec2(1100.0, 720.0));
     wait_for_label(&mut harness, "Welcome");
+    let sheet_id = harness.state().sheets[0].id.clone();
     harness.state_mut().history_open = true;
     harness.state_mut().goals_visible = false;
     harness.state_mut().grammar.style_visible = false;
@@ -1091,12 +1100,12 @@ fn snapshot_now_button_records_and_confirms() {
     harness.step();
     // Start from a clean history: the first frame after clearing
     // captures the current text automatically.
-    harness.state_mut().history.remove(&0);
+    harness.state_mut().history.remove(&sheet_id);
     harness.step();
     let base = harness
         .state()
         .history
-        .get(&0)
+        .get(&sheet_id)
         .map(|l| l.len())
         .unwrap_or(0);
     assert_eq!(base, 1, "automatic capture should have run");
@@ -1106,7 +1115,7 @@ fn snapshot_now_button_records_and_confirms() {
     let before = harness
         .state()
         .history
-        .get(&0)
+        .get(&sheet_id)
         .map(|l| l.len())
         .unwrap_or(0);
     assert_eq!(before, base, "automatic capture should not have run yet");
@@ -1116,11 +1125,17 @@ fn snapshot_now_button_records_and_confirms() {
     let after = harness
         .state()
         .history
-        .get(&0)
+        .get(&sheet_id)
         .map(|l| l.len())
         .unwrap_or(0);
     assert_eq!(after, before + 1, "manual snapshot was not recorded");
-    let newest = harness.state().history.get(&0).unwrap().last().unwrap();
+    let newest = harness
+        .state()
+        .history
+        .get(&sheet_id)
+        .unwrap()
+        .last()
+        .unwrap();
     assert!(newest.manual, "manual snapshot should be flagged");
     assert_eq!(newest.content, "# Changed\n\nNew text.\n");
     // Clicking again with no edits still takes effect: the newest
@@ -1128,7 +1143,7 @@ fn snapshot_now_button_records_and_confirms() {
     harness
         .state_mut()
         .history
-        .get_mut(&0)
+        .get_mut(&sheet_id)
         .unwrap()
         .last_mut()
         .unwrap()
@@ -1138,7 +1153,7 @@ fn snapshot_now_button_records_and_confirms() {
     let saved = format!("{}  Saved", icon::CHECK);
     harness.get_by_label(&saved).click();
     harness.step();
-    let list = harness.state().history.get(&0).unwrap();
+    let list = harness.state().history.get(&sheet_id).unwrap();
     assert_eq!(list.len(), after, "no-op click must not duplicate");
     assert!(list.last().unwrap().at > 1, "timestamp was not refreshed");
     assert!(list.last().unwrap().manual);

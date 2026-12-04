@@ -883,8 +883,9 @@ fn dropped_markdown_imports_as_a_sheet() {
 fn project_archive_bundles_library_history_and_metadata() {
     let _storage = isolate_storage();
     let mut app = sample_app();
+    let sheet_id = app.sheets[0].id.clone();
     app.history.insert(
-        0,
+        sheet_id,
         vec![Snapshot {
             content: "# A old".to_string(),
             at: 42,

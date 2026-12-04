@@ -59,7 +59,7 @@ impl WritingApp {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, theme.title())
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, theme.title())
                     });
                     if resp
                         .on_hover_text(format!("{} theme", theme.title()))

@@ -45,7 +45,7 @@ impl WritingApp {
         // True until the first slide is flushed or titled: only the opening
         // slide may inherit the inferred sheet title.
         let mut first = true;
-        let mut flush = |current: &mut Slide, slides: &mut Vec<Slide>, first: &mut bool| {
+        let flush = |current: &mut Slide, slides: &mut Vec<Slide>, first: &mut bool| {
             let has_content = !current.visual.is_empty() || !current.notes.is_empty();
             if *first {
                 if current.title.is_empty() && has_content {
@@ -145,7 +145,7 @@ impl WritingApp {
         };
         let style = craft_text::quotes::QuoteStyle::for_language(tag);
         for block in blocks.iter_mut() {
-            let mut quote = |t: &mut String| *t = Self::smart_quote_text(t, style);
+            let quote = |t: &mut String| *t = Self::smart_quote_text(t, style);
             match block {
                 Block::Para(t)
                 | Block::Heading(_, t)

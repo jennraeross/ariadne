@@ -701,11 +701,6 @@ impl WritingApp {
             self.selected_sheets = vec![nd];
             self.selected_sheet = nd;
         }
-        let mut history = std::collections::HashMap::new();
-        for (k, v) in self.history.drain() {
-            history.insert(remap(k), v);
-        }
-        self.history = history;
         self.status = if moving.len() == 1 {
             let title = Self::inferred_title(&self.sheets[old_to_new[dragged]].content);
             format!("Moved {title}")

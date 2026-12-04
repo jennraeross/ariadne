@@ -7,6 +7,9 @@ use crate::{
     WritingApp,
 };
 
+/// Local library JSON plus the staged mirror files, ready for upload.
+type GdrivePush = (Vec<u8>, Vec<(String, Vec<u8>)>);
+
 impl WritingApp {
     pub(crate) fn gdrive_configured() -> bool {
         gdrive::client_id().is_some() && gdrive::client_secret().is_some()
@@ -192,7 +195,7 @@ impl WritingApp {
     /// Build the upload payload from merged memory: the Google-only store
     /// file plus the staged mirror tree. `None` when there is nothing to
     /// sync and no remote folder to clean up (never summons the folder).
-    pub(crate) fn gdrive_build_push(&mut self) -> Option<(Vec<u8>, Vec<(String, Vec<u8>)>)> {
+    pub(crate) fn gdrive_build_push(&mut self) -> Option<GdrivePush> {
         let (ggroups, gmap) = Self::partition_groups(&self.groups, Section::GoogleDrive);
         let gsheets = Self::partition_sheets(&self.sheets, &gmap, Section::GoogleDrive);
         let gtombs: Vec<Tombstone> = self

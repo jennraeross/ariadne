@@ -7,7 +7,7 @@ pub(crate) mod render;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
 
-use crate::{screenshot_deterministic, AttachedImage, Block, EmbeddedFont, WritingApp};
+use crate::{screenshot_deterministic, AttachedImage, Block, WritingApp};
 
 /// One presentation slide (iA Presenter model): the heading becomes the
 /// slide title, visual blocks (bullets, quotes, code, images) render on
@@ -62,15 +62,6 @@ pub(crate) enum PresentTab {
     #[default]
     Style,
     Slides,
-}
-
-impl PresentTab {
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            PresentTab::Slides => "Slides",
-            PresentTab::Style => "Style",
-        }
-    }
 }
 
 /// Slide aspect ratio for presenter exports. 16:9 is the default
@@ -401,7 +392,7 @@ impl WritingApp {
                 } else if images >= 1 && has_text {
                     splits += 1;
                     SlideLayout::Split {
-                        image_left: splits % 2 == 0,
+                        image_left: splits.is_multiple_of(2),
                     }
                 } else if images >= 2 {
                     SlideLayout::Grid
@@ -526,143 +517,6 @@ impl WritingApp {
                 }
             }
         }
-    }
-
-    /// Static slide scheme for the export worker (no `&self`).
-    pub(crate) fn present_scheme_for(
-        present_colors: &[String],
-        _theme_bg: Color32,
-        theme_bright: Color32,
-        theme_main: Color32,
-        theme_dim: Color32,
-        index: usize,
-    ) -> SlideScheme {
-        let colors: Vec<Color32> = present_colors
-            .iter()
-            .filter_map(|s| Self::present_color_from_hex(s))
-            .collect();
-        let bg = if colors.is_empty() {
-            None
-        } else {
-            Some(colors[index % colors.len()])
-        };
-        match bg {
-            None => SlideScheme {
-                bg: None,
-                bright: theme_bright,
-                main: theme_main,
-                dim: theme_dim,
-            },
-            Some(bg) => {
-                let lum =
-                    (0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32) / 255.0;
-                if lum > 0.45 {
-                    SlideScheme {
-                        bg: Some(bg),
-                        bright: Color32::BLACK,
-                        main: Color32::from_rgb(24, 24, 24),
-                        dim: Color32::from_rgba_unmultiplied(24, 24, 24, 225),
-                    }
-                } else {
-                    SlideScheme {
-                        bg: Some(bg),
-                        bright: Color32::WHITE,
-                        main: Color32::WHITE,
-                        dim: Color32::from_rgba_unmultiplied(255, 255, 255, 210),
-                    }
-                }
-            }
-        }
-    }
-
-    /// Static font queries for the export worker (takes an explicit db).
-    pub(crate) fn query_system_font_static(
-        db: &fontdb::Database,
-        family: &str,
-        bold: bool,
-    ) -> Option<EmbeddedFont> {
-        let id = db.query(&fontdb::Query {
-            families: &[fontdb::Family::Name(family)],
-            weight: if bold {
-                fontdb::Weight::BOLD
-            } else {
-                fontdb::Weight::NORMAL
-            },
-            stretch: fontdb::Stretch::Normal,
-            style: fontdb::Style::Normal,
-        })?;
-        let (bytes, index) = Self::face_bytes(db, id)?;
-        let info = db.face(id)?;
-        Some(EmbeddedFont {
-            family: info
-                .families
-                .first()
-                .map(|(n, _)| n.clone())
-                .unwrap_or_else(|| family.to_string()),
-            weight: info.weight,
-            bytes,
-            index,
-        })
-    }
-
-    /// Static generic font query for the export worker.
-    pub(crate) fn query_generic_font_static(
-        db: &fontdb::Database,
-        mono: bool,
-        bold: bool,
-    ) -> Option<EmbeddedFont> {
-        let fam = if mono {
-            fontdb::Family::Monospace
-        } else {
-            fontdb::Family::SansSerif
-        };
-        let id = db.query(&fontdb::Query {
-            families: &[fam],
-            weight: if bold {
-                fontdb::Weight::BOLD
-            } else {
-                fontdb::Weight::NORMAL
-            },
-            stretch: fontdb::Stretch::Normal,
-            style: fontdb::Style::Normal,
-        })?;
-        let (bytes, index) = Self::face_bytes(db, id)?;
-        let info = db.face(id)?;
-        Some(EmbeddedFont {
-            family: info
-                .families
-                .first()
-                .map(|(n, _)| n.clone())
-                .unwrap_or_default(),
-            weight: info.weight,
-            bytes,
-            index,
-        })
-    }
-
-    /// Static attached-font map for the export worker.
-    pub(crate) fn attached_font_map_static(
-        attached_fonts: &[String],
-    ) -> (
-        std::collections::HashMap<String, Vec<EmbeddedFont>>,
-        Vec<String>,
-    ) {
-        let mut map: std::collections::HashMap<String, Vec<EmbeddedFont>> =
-            std::collections::HashMap::new();
-        let mut problems = Vec::new();
-        for path in attached_fonts {
-            match Self::probe_font_file(path) {
-                Some((_, faces)) => {
-                    for face in faces {
-                        map.entry(Self::font_key(&face.family))
-                            .or_default()
-                            .push(face);
-                    }
-                }
-                None => problems.push(format!("Font file not found or unreadable: {path}")),
-            }
-        }
-        (map, problems)
     }
 
     /// Colors for a prebuilt theme by name. Slides rotate through these

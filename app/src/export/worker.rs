@@ -171,6 +171,7 @@ impl WritingApp {
             save_retry_at: None,
             mirror_files: std::collections::HashMap::new(),
             mirror_assets: std::collections::HashMap::new(),
+            mirror_error: None,
             confirm_delete: None,
             metrics_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             card_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -238,6 +239,7 @@ impl WritingApp {
     }
 
     /// Minimal app for a document-export worker.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn export_worker_app(
         sheets: Vec<Sheet>,
         export_css: String,
@@ -361,7 +363,6 @@ impl WritingApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.present_export_rx = Some(rx);
         self.present_export_pending = Some(PresentExportPending {
-            pptx,
             filename: filename.clone(),
             label: label.clone(),
         });
@@ -504,7 +505,6 @@ pub(crate) struct ExportPending {
 
 /// Pending save metadata while the worker thread renders.
 pub(crate) struct PresentExportPending {
-    pub(crate) pptx: bool,
     pub(crate) filename: String,
     pub(crate) label: String,
 }

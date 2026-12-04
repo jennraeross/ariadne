@@ -399,10 +399,7 @@ impl WritingApp {
     }
 
     /// Pick the best attached face for a family: matching bold weight first.
-    pub(crate) fn pick_attached<'a>(
-        faces: &'a [EmbeddedFont],
-        bold: bool,
-    ) -> Option<&'a EmbeddedFont> {
+    pub(crate) fn pick_attached(faces: &[EmbeddedFont], bold: bool) -> Option<&EmbeddedFont> {
         faces
             .iter()
             .find(|f| (f.weight == fontdb::Weight::BOLD) == bold)

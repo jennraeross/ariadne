@@ -82,7 +82,7 @@ fn grammar_refresh_caches_and_respects_toggle() {
     // Disabled: nothing cached.
     app.grammar.enabled = false;
     WritingApp::lint_grammar_for_tests(&app.sheets, &mut app.grammar, 0);
-    assert!(app.grammar.cache.get(&0).is_none());
+    assert!(!app.grammar.cache.contains_key(&0));
     // Enabled: spelling issue appears and sticks in cache.
     app.grammar.enabled = true;
     WritingApp::lint_grammar_for_tests(&app.sheets, &mut app.grammar, 0);

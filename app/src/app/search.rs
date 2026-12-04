@@ -23,7 +23,7 @@ impl WritingApp {
             .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
             .show(ctx, |ui| {
                 ui.set_min_width(640.0);
-                let field = egui::Id::new("sheet_search_field");
+                let field = egui::Id::unique("sheet_search_field");
                 if self.search_focus {
                     ui.memory_mut(|m| m.request_focus(field));
                     self.search_focus = false;
@@ -72,7 +72,7 @@ impl WritingApp {
                         })
                         .collect();
                     // Stable: ties keep library order.
-                    scored.sort_by(|a, b| b.1.cmp(&a.1));
+                    scored.sort_by_key(|b| std::cmp::Reverse(b.1));
                     scored.into_iter().map(|(i, _)| i).collect()
                 };
                 let commands = Self::palette_commands();
@@ -87,7 +87,7 @@ impl WritingApp {
                         })
                         .collect();
                     // Stable: ties keep definition order.
-                    scored.sort_by(|a, b| b.1.cmp(&a.1));
+                    scored.sort_by_key(|b| std::cmp::Reverse(b.1));
                     scored.into_iter().map(|(i, _)| i).collect()
                 };
                 let total = sheet_hits.len() + cmd_hits.len();
@@ -270,6 +270,7 @@ impl WritingApp {
 
     /// Whether a sheet matches a search query: title or body contains it,
     /// case-insensitively. Pure, so tests cover it directly.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn sheet_matches(sheet: &Sheet, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         if q.is_empty() {

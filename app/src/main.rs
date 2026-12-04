@@ -164,11 +164,9 @@ fn main_native() -> eframe::Result<()> {
     let mut screenshot_path: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--screenshot" {
-            if i + 1 < args.len() {
-                screenshot_path = Some(PathBuf::from(&args[i + 1]));
-                i += 1;
-            }
+        if args[i] == "--screenshot" && i + 1 < args.len() {
+            screenshot_path = Some(PathBuf::from(&args[i + 1]));
+            i += 1;
         }
         i += 1;
     }

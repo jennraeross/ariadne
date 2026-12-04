@@ -130,6 +130,7 @@ impl TokenStore for KeyringTokenStore {
 }
 
 /// In-memory token store for tests.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Default)]
 pub struct MemoryTokenStore {
     inner: Mutex<Option<GoogleTokens>>,
@@ -1204,6 +1205,7 @@ impl DriveHttp<'_> {
 }
 
 /// In-memory [`DriveFiles`] for tests: paths map straight to bytes.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Default)]
 pub struct MemoryDriveFiles {
     files: BTreeMap<String, Vec<u8>>,

@@ -3,6 +3,15 @@
 
 use crate::{ExportAlign, WritingApp};
 
+/// A parsed table: char range, header cells, body rows, and alignments.
+type TableAt = (
+    usize,
+    usize,
+    Vec<String>,
+    Vec<Vec<String>>,
+    Vec<ExportAlign>,
+);
+
 impl WritingApp {
     /// Cells of a GFM table row (`| a | b |`), or `None` when the line is
     /// not a pipe row. Escaped pipes (`\|`) are left in the cell text.
@@ -63,15 +72,15 @@ impl WritingApp {
         let header_cells = cells_of(headers);
         let row_cells: Vec<Vec<String>> = rows.iter().map(|r| cells_of(r)).collect();
         for row in std::iter::once(&header_cells).chain(row_cells.iter()) {
-            for (c, text) in row.iter().enumerate() {
-                widths[c] = widths[c].max(text.chars().count());
+            for (w, text) in widths.iter_mut().zip(row) {
+                *w = (*w).max(text.chars().count());
             }
         }
         let render = |row: &[String]| -> String {
             let mut out = String::from("|");
-            for c in 0..cols {
+            for (c, w) in widths.iter().enumerate() {
                 let text = row.get(c).cloned().unwrap_or_default();
-                let pad = widths[c].saturating_sub(text.chars().count());
+                let pad = w.saturating_sub(text.chars().count());
                 let (l, r) = match aligns.get(c).copied().unwrap_or(ExportAlign::Left) {
                     ExportAlign::Right => (pad, 0),
                     ExportAlign::Center => (pad / 2, pad - pad / 2),
@@ -88,8 +97,8 @@ impl WritingApp {
         let mut out = vec![render(&header_cells)];
         let sep: String = {
             let mut s = String::from("|");
-            for c in 0..cols {
-                s.push_str(&"-".repeat(widths[c] + 2));
+            for w in &widths {
+                s.push_str(&"-".repeat(w + 2));
                 s.push('|');
             }
             s
@@ -112,16 +121,7 @@ impl WritingApp {
 
     /// Find the Markdown table containing `caret` (char offset), with the
     /// table's char range and parsed cells.
-    pub(crate) fn table_at(
-        content: &str,
-        caret: usize,
-    ) -> Option<(
-        usize,
-        usize,
-        Vec<String>,
-        Vec<Vec<String>>,
-        Vec<ExportAlign>,
-    )> {
+    pub(crate) fn table_at(content: &str, caret: usize) -> Option<TableAt> {
         let lines: Vec<&str> = content.split_inclusive('\n').collect();
         let mut starts = Vec::with_capacity(lines.len() + 1);
         let mut chars = 0usize;

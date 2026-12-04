@@ -310,7 +310,7 @@ impl WritingApp {
                 });
             });
         // Filter chips.
-        let filter_id = egui::Id::new("review-filter");
+        let filter_id = egui::Id::unique("review-filter");
         let mut filter = ui
             .data(|d| d.get_temp::<ReviewFilter>(filter_id))
             .unwrap_or_default();

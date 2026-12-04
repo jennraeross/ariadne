@@ -131,11 +131,11 @@ impl WritingApp {
         let counts = self.keyword_counts();
         let mut open = true;
         let mut action: Option<KeywordAction> = None;
-        let filter_id = egui::Id::new("keyword-manager-filter");
-        let edit_id = egui::Id::new("keyword-manager-edit");
-        let edit_draft_id = egui::Id::new("keyword-manager-edit-draft");
-        let merge_id = egui::Id::new("keyword-manager-merge");
-        let merge_draft_id = egui::Id::new("keyword-manager-merge-draft");
+        let filter_id = egui::Id::unique("keyword-manager-filter");
+        let edit_id = egui::Id::unique("keyword-manager-edit");
+        let edit_draft_id = egui::Id::unique("keyword-manager-edit-draft");
+        let merge_id = egui::Id::unique("keyword-manager-merge");
+        let merge_draft_id = egui::Id::unique("keyword-manager-merge-draft");
         egui::Window::new("Keywords")
             .open(&mut open)
             .collapsible(false)

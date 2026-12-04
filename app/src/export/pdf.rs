@@ -52,7 +52,7 @@ impl WritingApp {
                     let mono = pdf_family == PdfFamily::Mono;
                     // Real glyph advances when the face resolved; the old
                     // half-em-per-character guess otherwise.
-                    let measure = |line: &str, first: bool| -> f32 {
+                    let measure = |line: &str, _first: bool| -> f32 {
                         if let Some(w) =
                             metrics.and_then(|m| m.width(line, size, family.as_deref(), bold, mono))
                         {
@@ -756,7 +756,7 @@ impl WritingApp {
             &mut out,
             &mut offsets,
             1,
-            format!("<< /Type /Catalog /Pages 2 0 R >>").as_bytes(),
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string().as_bytes(),
         );
         obj(
             &mut out,

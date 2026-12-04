@@ -529,8 +529,8 @@ impl WritingApp {
             // viewport (Ulysses-style). The last selection is retained for
             // the click frame, because clicking a button gives the bar
             // keyboard focus before the button itself is handled.
-            let sel_state_id = egui::Id::new(("markup-selection", sel));
-            let bar_rect_id = egui::Id::new(("markup-bar-rect", sel));
+            let sel_state_id = egui::Id::unique(("markup-selection", sel));
+            let bar_rect_id = egui::Id::unique(("markup-bar-rect", sel));
             let stored_rect = ui.data_mut(|d| d.get_temp::<egui::Rect>(bar_rect_id));
             let stored_selection = ui.data_mut(|d| d.get_temp::<(usize, usize)>(sel_state_id));
             let pointer_over_bar = ui
@@ -567,7 +567,7 @@ impl WritingApp {
                 markup_selection = Some(selection);
                 let viewport = ui.clip_rect();
                 let pos = egui::Pos2::new(viewport.center().x, viewport.bottom() - 14.0);
-                let bar = egui::Area::new(egui::Id::new(("markup-bar", sel)))
+                let bar = egui::Area::new(egui::Id::unique(("markup-bar", sel)))
                     .order(egui::Order::Foreground)
                     .fixed_pos(pos)
                     .pivot(egui::Align2::CENTER_BOTTOM)
@@ -667,11 +667,7 @@ impl WritingApp {
                                 break;
                             }
                         }
-                        let body = if line.ends_with('\n') {
-                            &line[..line.len() - 1]
-                        } else {
-                            line
-                        };
+                        let body = line.strip_suffix('\n').unwrap_or(line);
                         let trimmed = body.trim_start();
                         if trimmed.starts_with("```") {
                             in_code = !in_code;
@@ -883,7 +879,7 @@ impl WritingApp {
                                         galley_pos.x + caret_rect.center().x + 8.0,
                                         galley_pos.y + caret_rect.max.y + 4.0,
                                     );
-                                    egui::Area::new(egui::Id::new(("grammar-popup", sel)))
+                                    egui::Area::new(egui::Id::unique(("grammar-popup", sel)))
                                         .order(egui::Order::Tooltip)
                                         .fixed_pos(anchor)
                                         .show(ui.ctx(), |ui| {
@@ -932,16 +928,14 @@ impl WritingApp {
                                                     }
                                                     if hit.kind == grammar::IssueKind::Spelling
                                                         && Self::is_single_word(&hit.covered)
-                                                    {
-                                                        if ui
+                                                        && ui
                                                             .small_button("Add to dictionary")
                                                             .clicked()
-                                                        {
-                                                            grammar_action =
-                                                                Some(GrammarAction::LearnWord(
-                                                                    hit.covered.clone(),
-                                                                ));
-                                                        }
+                                                    {
+                                                        grammar_action =
+                                                            Some(GrammarAction::LearnWord(
+                                                                hit.covered.clone(),
+                                                            ));
                                                     }
                                                 });
                                             });
@@ -1047,14 +1041,14 @@ impl WritingApp {
     /// the same sheet after a permanent delete or drag-reorder shifts the
     /// indices; otherwise Ctrl+Z could restore another sheet's text.
     pub(crate) fn editor_widget_id_for(sheet_id: &str) -> egui::Id {
-        egui::Id::new(("central_markdown_editor", sheet_id))
+        egui::Id::unique(("central_markdown_editor", sheet_id))
     }
 
     /// Editor widget id for the sheet at `sel`.
     pub(crate) fn editor_widget_id(&self, sel: usize) -> egui::Id {
         match self.sheets.get(sel) {
             Some(sheet) => Self::editor_widget_id_for(&sheet.id),
-            None => egui::Id::new(("central_markdown_editor", format!("missing-{sel}"))),
+            None => egui::Id::unique(("central_markdown_editor", format!("missing-{sel}"))),
         }
     }
 
