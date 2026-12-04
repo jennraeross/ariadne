@@ -24,6 +24,18 @@ struct BarKeys {
     present: bool,
 }
 
+/// The values one sheet card paints, gathered before the frame is built.
+struct SheetCardVisual {
+    title: String,
+    preview: String,
+    width: f32,
+    words: usize,
+    reading: usize,
+    material: bool,
+    favorite: bool,
+    bg: Color32,
+}
+
 /// Per-frame context shared by every card in the sheet list.
 struct SheetCardList<'a> {
     display_visible: &'a [usize],
@@ -1905,73 +1917,22 @@ impl WritingApp {
         } else {
             self.theme.bg_sheets()
         };
-        let render_card = |ui: &mut egui::Ui| {
-            egui::Frame::new()
-                .fill(bg)
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin {
-                    left: 12,
-                    right: 12,
-                    top: 7,
-                    bottom: 7,
-                })
-                .outer_margin(egui::Margin {
-                    left: 8,
-                    right: 8,
-                    top: 1,
-                    bottom: 1,
-                })
-                .show(ui, |ui| {
-                    // 12+12 inner and 8+8 outer come out of
-                    // the row width; subtract all of it.
-                    const CARD_CHROME: f32 = 40.0;
-                    ui.set_min_width(width - CARD_CHROME);
-                    ui.set_max_width(width - CARD_CHROME);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(display_title.clone())
-                                    .strong()
-                                    .size(12.5)
-                                    .color(self.theme.text_bright()),
-                            );
-                            let mut meta = format!("{words} words · {reading} min");
-                            if favorite {
-                                meta = format!("{} {meta}", icon::STAR);
-                            }
-                            if material {
-                                meta.push_str(" · Material");
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(RichText::new(meta).size(9.5).color(if material {
-                                        self.theme.accent()
-                                    } else {
-                                        self.theme.text_dim()
-                                    }));
-                                },
-                            );
-                        });
-                        // One line, cut at the pane edge: the
-                        // preview is how a sheet is recognised.
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(preview.clone())
-                                    .size(10.5)
-                                    .color(self.theme.text_faint()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                })
-                .response
+        let visual = SheetCardVisual {
+            title: display_title,
+            preview,
+            width,
+            words,
+            reading,
+            material,
+            favorite,
+            bg,
         };
         // One click-and-drag interaction for the whole card,
         // so egui applies its press-then-decide grace:
         // plain clicks select, real drags reorder.
-        let card_resp = render_card(ui).on_hover_text(format!("Edited {age}"));
+        let card_resp = self
+            .paint_sheet_card(ui, &visual)
+            .on_hover_text(format!("Edited {age}"));
         let card_rect = card_resp.rect;
         if selected {
             ui.painter().rect_filled(
@@ -2002,7 +1963,7 @@ impl WritingApp {
         {
             egui::DragAndDrop::set_payload(ui.ctx(), idx);
             Self::drag_ghost(ui, egui::Id::unique(("sheet-drag", idx)), |ui| {
-                render_card(ui);
+                self.paint_sheet_card(ui, &visual);
             });
         }
         self.handle_sheet_card_drop(ui, idx, card_rect, list, signals);
@@ -2016,6 +1977,67 @@ impl WritingApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             signals.hovered = Some(SheetHover::Card(idx));
         }
+    }
+
+    fn paint_sheet_card(&self, ui: &mut egui::Ui, card: &SheetCardVisual) -> egui::Response {
+        egui::Frame::new()
+            .fill(card.bg)
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 7,
+                bottom: 7,
+            })
+            .outer_margin(egui::Margin {
+                left: 8,
+                right: 8,
+                top: 1,
+                bottom: 1,
+            })
+            .show(ui, |ui| {
+                // 12+12 inner and 8+8 outer come out of
+                // the row card.width; subtract all of it.
+                const CARD_CHROME: f32 = 40.0;
+                ui.set_min_width(card.width - CARD_CHROME);
+                ui.set_max_width(card.width - CARD_CHROME);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(card.title.clone())
+                                .strong()
+                                .size(12.5)
+                                .color(self.theme.text_bright()),
+                        );
+                        let mut meta = format!("{} words · {} min", card.words, card.reading);
+                        if card.favorite {
+                            meta = format!("{} {meta}", icon::STAR);
+                        }
+                        if card.material {
+                            meta.push_str(" · Material");
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(meta).size(9.5).color(if card.material {
+                                self.theme.accent()
+                            } else {
+                                self.theme.text_dim()
+                            }));
+                        });
+                    });
+                    // One line, cut at the pane edge: the
+                    // card.preview is how a sheet is recognised.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(card.preview.clone())
+                                .size(10.5)
+                                .color(self.theme.text_faint()),
+                        )
+                        .truncate(),
+                    );
+                });
+            })
+            .response
     }
 
     fn handle_sheet_card_drop(
